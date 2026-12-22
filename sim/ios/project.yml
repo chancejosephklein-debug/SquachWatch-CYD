@@ -144,13 +144,12 @@ targets:
           - "$(SRCROOT)/.."
           - "$(SRCROOT)/../../include"
           - "$(SRCROOT)/Engine"
-        OTHER_CPLUSPLUSFLAGS: "$(inherited) -include \"$(SRCROOT)/../pc/pc_include.h\" -include \"$(SRCROOT)/../../include/cyd_user_setup.h\""
+        OTHER_CPLUSPLUSFLAGS: "$(inherited) -include \"$(SRCROOT)/../pc/pc_include.h\" -include \"$(SRCROOT)/../../include/cyd_user_setup.h\" -include \"$(SRCROOT)/Engine/ios_version.h\""
         GCC_PREPROCESSOR_DEFINITIONS:
           - "$(inherited)"
           - SQUACH_MESH=1
           - CYD_GPS=1
           - BOOT_SIGNAL=1
-          - 'FIRMWARE_VERSION="1.56.0-ios"'
 
 schemes:
   SquachWatch:
