@@ -548,10 +548,29 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
     const bool footer = listBottom < barY - 10;
 
     if (count == 0) {
+        const int cy = listTop + (listBottom - listTop) / 2;
+#if defined(SQW_IOS)
+        // iOS has no API that lists nearby Wi-Fi networks (Apple TN3111), so
+        // the iPhone app cannot feed access points to this screen. Say that
+        // plainly instead of telling the user to try again.
+        if (!isBle) {
+            t.setTextSize(2);
+            txtC(t, "WIFI SCAN OFF", (fx0 + fx1) / 2, cy - 12, HOT);
+            t.setTextSize(1);
+            txtC(t, "IPHONE BLOCKS NEARBY WIFI SCANS", (fx0 + fx1) / 2, cy + 8, TEXT);
+            txtC(t, "USE THE PC OR CYD BUILD FOR WIFI", (fx0 + fx1) / 2, cy + 20, LABEL);
+        } else {
+            t.setTextSize(2);
+            txtC(t, "NOTHING HEARD", (fx0 + fx1) / 2, cy - 12, ON);
+            t.setTextSize(1);
+            txtC(t, "TAP BLE TO SCAN AGAIN", (fx0 + fx1) / 2, cy + 8, LABEL);
+        }
+#else
         t.setTextSize(2);
-        txtC(t, "NOTHING HEARD", (fx0 + fx1) / 2, listTop + (listBottom - listTop) / 2 - 12, ON);
+        txtC(t, "NOTHING HEARD", (fx0 + fx1) / 2, cy - 12, ON);
         t.setTextSize(1);
-        txtC(t, isBle ? "TRY AGAIN, OR TRY WIFI" : "TRY AGAIN, OR TRY BLE", (fx0 + fx1) / 2, listTop + (listBottom - listTop) / 2 + 8, LABEL);
+        txtC(t, isBle ? "TRY AGAIN, OR TRY WIFI" : "TRY AGAIN, OR TRY BLE", (fx0 + fx1) / 2, cy + 8, LABEL);
+#endif
     }
 
     // The rows.

@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>SquachWatch</string>
+    <string>Squatcher</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>$(PRODUCT_NAME)</string>
+    <string>Squatcher</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -25,9 +25,9 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>SquachWatch uses Bluetooth to look for surveillance-device advertisements near you.</string>
+    <string>Squatcher uses Bluetooth to look for surveillance-device advertisements near you.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>SquachWatch uses your location to add coordinates to detection logs and alert cards.</string>
+    <string>Squatcher uses your location to add coordinates to detection logs and alert cards.</string>
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>

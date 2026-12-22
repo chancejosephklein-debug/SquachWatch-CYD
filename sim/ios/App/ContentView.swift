@@ -1,180 +1,16 @@
 import SwiftUI
 import UIKit
-import Combine
 
-// Dark, quiet "ink" shell around the bright firmware display. One brand
-// accent (mint), one warm accent (amber) for the demo tools, and coral only
-// for alerts and problems.
-private enum Theme {
-    static let ink = Color(red: 0.035, green: 0.047, blue: 0.05)
-    static let panel = Color(red: 0.078, green: 0.098, blue: 0.102)
-    static let panelRaised = Color(red: 0.11, green: 0.135, blue: 0.14)
-    static let hairline = Color.white.opacity(0.07)
-    static let mint = Color(red: 0.33, green: 0.90, blue: 0.72)
-    static let amber = Color(red: 1.0, green: 0.70, blue: 0.36)
-    static let coral = Color(red: 1.0, green: 0.42, blue: 0.54)
-    static let sky = Color(red: 0.45, green: 0.76, blue: 1.0)
-    static let textSecondary = Color.white.opacity(0.58)
-    static let textTertiary = Color.white.opacity(0.36)
-}
-
-private struct IconTile: View {
-    let systemName: String
-    let tint: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundColor(tint)
-            .frame(width: Metrics.iconSize, height: Metrics.iconSize)
-            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
-private struct Panel<Content: View>: View {
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(spacing: 0) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Theme.hairline, lineWidth: 1)
-            )
-    }
-}
-
-private enum Metrics {
-    static let rowPadding: CGFloat = 14
-    static let iconSize: CGFloat = 30
-    static let iconSpacing: CGFloat = 12
-    static let dividerInset = rowPadding + iconSize + iconSpacing
-}
-
-private struct RowDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(height: 1)
-            .padding(.leading, Metrics.dividerInset)
-    }
-}
-
-// One settings-style row: icon tile, title, subtitle and an optional control.
-private struct StatusRow<Accessory: View>: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let subtitle: String
-    var titleColor: Color = .white
-    var digits: Bool = false
-    let accessory: Accessory
-
-    init(
-        icon: String,
-        tint: Color,
-        title: String,
-        subtitle: String,
-        titleColor: Color = .white,
-        digits: Bool = false,
-        @ViewBuilder accessory: () -> Accessory
-    ) {
-        self.icon = icon
-        self.tint = tint
-        self.title = title
-        self.subtitle = subtitle
-        self.titleColor = titleColor
-        self.digits = digits
-        self.accessory = accessory()
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: Metrics.iconSpacing) {
-            IconTile(systemName: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(titleColor)
-                Text(subtitle)
-                    .font(digits ? .footnote.monospacedDigit() : .footnote)
-                    .foregroundColor(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            accessory
-        }
-        .padding(.horizontal, Metrics.rowPadding)
-        .padding(.vertical, 12)
-    }
-}
-
-private extension StatusRow where Accessory == EmptyView {
-    init(icon: String, tint: Color, title: String, subtitle: String, titleColor: Color = .white, digits: Bool = false) {
-        self.init(icon: icon, tint: tint, title: title, subtitle: subtitle, titleColor: titleColor, digits: digits) {
-            EmptyView()
-        }
-    }
-}
-
-private struct SectionTitle: View {
-    let text: String
-
-    var body: some View {
-        Text(text.uppercased())
-            .font(.footnote.weight(.semibold))
-            .kerning(0.6)
-            .foregroundColor(Theme.textSecondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
-    }
-}
-
-private struct StatusChip: View {
-    let text: String
-    let color: Color
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(color.opacity(0.12), in: Capsule())
-    }
-}
-
-private struct SmallButton: View {
-    let title: String
-    let systemImage: String
-    let tint: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(tint)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(tint.opacity(0.14), in: Capsule())
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
+// Squatcher: a tabbed shell around the SquatchWatch-CYD firmware engine.
+//   Watch   - the live firmware display, full screen mode and a status glance
+//   Tester  - demo triggers that fake detections without a nearby device
+//   Signals - radio status: Bluetooth LE, Location and the iPhone Wi-Fi limit
+// The engine, BLE scanner and location manager live here, above the tabs, so
+// they keep running while the user moves between tabs.
+enum AppTab: Hashable {
+    case watch
+    case tester
+    case signals
 }
 
 struct ContentView: View {
@@ -185,6 +21,7 @@ struct ContentView: View {
 
     @AppStorage("demoProfile") private var selectedProfile: Int = -1
     @AppStorage("demoRssi") private var rssiText: String = "-50"
+    @State private var selectedTab: AppTab = .watch
     @State private var isFullScreen = false
     @FocusState private var rssiFocused: Bool
 
@@ -210,7 +47,18 @@ struct ContentView: View {
                 if isFullScreen {
                     fullScreen(insets: safe.safeAreaInsets)
                 } else {
-                    main(safe: safe)
+                    TabView(selection: $selectedTab) {
+                        watchPage(safe: safe)
+                            .tabItem { Label("Watch", systemImage: "binoculars.fill") }
+                            .tag(AppTab.watch)
+                        testerPage
+                            .tabItem { Label("Tester", systemImage: "bolt.fill") }
+                            .tag(AppTab.tester)
+                        signalsPage
+                            .tabItem { Label("Signals", systemImage: "antenna.radiowaves.left.and.right") }
+                            .tag(AppTab.signals)
+                    }
+                    .tint(Theme.mint)
                 }
             }
         }
@@ -234,48 +82,91 @@ struct ContentView: View {
             ble.handleScenePhase(active: active)
             if active { location.start() } else { location.stop() }
         }
+        .onChange(of: selectedTab) { _ in
+            rssiFocused = false
+        }
     }
 
-    // MARK: Normal view
+    // MARK: Pages
 
-    private func main(safe: GeometryProxy) -> some View {
-        let width = min(max(1, safe.size.width - 32), 500)
-        let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                display(width: width, canvasMaxHeight: canvasMaxHeight)
-                signalsSection
-                demoSection
-                footer
+    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                content()
             }
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
             .frame(maxWidth: 532)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .background(Theme.ink.ignoresSafeArea())
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "binoculars.fill")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(Theme.mint)
-                Text("SquatchWatch")
-                    .font(.system(.title2, design: .rounded).weight(.bold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+    private func watchPage(safe: GeometryProxy) -> some View {
+        let width = min(max(1, safe.size.width - 32), 500)
+        let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
+        return page {
+            PageHeader(title: "Squatcher") {
+                StatusChip(text: displayState, color: stateColor)
+                    .accessibilityLabel("Firmware screen: \(displayState)")
             }
-            Spacer(minLength: 8)
-            StatusChip(text: displayState, color: stateColor)
-                .accessibilityLabel("Firmware screen: \(displayState)")
+            display(width: width, canvasMaxHeight: canvasMaxHeight)
+            VStack(spacing: 4) {
+                Text(bleGlance)
+                Text(location.statusText)
+                    .monospacedDigit()
+            }
+            .font(.footnote)
+            .foregroundColor(Theme.textSecondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            Text("Tap the display to use SquatchWatch.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .frame(maxWidth: .infinity)
         }
-        .padding(.top, 2)
     }
+
+    private var testerPage: some View {
+        page {
+            PageHeader(title: "Tester", subtitle: "Send fake detections to test alert screens.")
+            Panel {
+                profileRow
+                RowDivider()
+                rssiRow
+                RowDivider()
+                triggerButton
+            }
+            Text("A demo alert writes a CSV row and vibrates like a real alert. Pick a profile, set the RSSI, then tap Trigger Demo Alert.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var signalsPage: some View {
+        page {
+            PageHeader(title: "Signals", subtitle: "What this iPhone can hear right now.")
+            Panel {
+                bleRow
+                RowDivider()
+                locationRow
+                RowDivider()
+                wifiRow
+            }
+            Text("Squatcher runs the SquatchWatch-CYD 1.56.0 engine. CSV logs are in the Files app under On My iPhone › Squatcher › SquatchWatch-Logs.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Watch page
 
     private func display(width: CGFloat, canvasMaxHeight: CGFloat) -> some View {
         VStack(spacing: 10) {
@@ -304,22 +195,17 @@ struct ContentView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Shows only the Squatch display. Tap Exit Full Screen to come back.")
+            .accessibilityHint("Shows only the Squatch display. Tap Exit to come back.")
         }
     }
 
-    private var signalsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "Signals")
-            Panel {
-                bleRow
-                RowDivider()
-                locationRow
-                RowDivider()
-                wifiRow
-            }
-        }
+    private var bleGlance: String {
+        guard ble.poweredOn else { return ble.stateText }
+        let count = ble.adverts.formatted()
+        return ble.scanning ? "Bluetooth LE scanning · \(count) adverts" : "Bluetooth LE paused · \(count) adverts"
     }
+
+    // MARK: Signal rows
 
     private var bleTint: Color {
         if ble.poweredOn { return Theme.mint }
@@ -374,7 +260,7 @@ struct ContentView: View {
             icon: "wifi.slash",
             tint: Theme.textTertiary,
             title: "Wi-Fi",
-            subtitle: "iPhone does not let apps scan nearby Wi-Fi networks. Wi-Fi scanning works on the PC and CYD builds.",
+            subtitle: "iPhone does not let apps scan nearby Wi-Fi networks. The WIFI screen inside the display needs the PC or CYD build.",
             titleColor: .white.opacity(0.75)
         )
     }
@@ -386,25 +272,7 @@ struct ContentView: View {
         .accessibilityLabel(label)
     }
 
-    // MARK: Demo trigger
-
-    private var demoSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "Demo Trigger")
-            Panel {
-                profileRow
-                RowDivider()
-                rssiRow
-                RowDivider()
-                triggerButton
-            }
-            Text("Sends a fake detection to the app so you can test alert screens without a nearby device.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
+    // MARK: Tester rows
 
     private var profileRow: some View {
         Menu {
@@ -496,19 +364,10 @@ struct ContentView: View {
         .accessibilityHint("Sends a fake detection to test alert screens")
     }
 
-    private var footer: some View {
-        Text("SquachWatch-CYD 1.56.0 engine · CSV logs are in the Files app under On My iPhone › SquatchWatch › SquachWatch-Logs.")
-            .font(.footnote)
-            .foregroundColor(Theme.textTertiary)
-            .padding(.horizontal, 4)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: Full screen
 
     // Full screen shows only the firmware display. The canvas fills the whole
-    // screen, and an Exit Full Screen button stays in the top corner at all
-    // times.
+    // screen, and a compact Exit button stays in the top corner at all times.
     private func fullScreen(insets: EdgeInsets) -> some View {
         GeometryReader { full in
             ZStack {
@@ -586,98 +445,5 @@ struct ContentView: View {
     private func openSettings() {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(url)
-    }
-}
-
-// Draws firmware frames and turns touches into firmware touches. It listens to
-// framePublisher itself, so the parent view and its 99-entry menu do not redraw
-// 30 times per second. The canvas fits within maxWidth and maxHeight, so the
-// portrait firmware rotation keeps the controls below on screen. A cancelled
-// gesture or a move to the background releases the finger so the firmware
-// never sees a stuck press.
-struct EngineCanvas: View {
-    let engine: EngineController
-    let maxWidth: CGFloat
-    let maxHeight: CGFloat
-    var fullBleed: Bool = false
-
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var frame: EngineFrame?
-    @State private var touchActive = false
-    @State private var lastX = -1
-    @State private var lastY = -1
-
-    private var nativeSize: (w: Int, h: Int) {
-        (max(1, frame?.width ?? 320), max(1, frame?.height ?? 240))
-    }
-
-    private var canvasSize: CGSize {
-        let n = nativeSize
-        let aspect = CGFloat(n.w) / CGFloat(n.h)
-        let width = min(maxWidth, maxHeight * aspect)
-        return CGSize(width: max(1, width), height: max(1, width / aspect))
-    }
-
-    var body: some View {
-        let size = canvasSize
-        let native = nativeSize
-        ZStack {
-            Color.black
-            if let current = frame {
-                Image(uiImage: UIImage(cgImage: current.image))
-                    .interpolation(.none)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                ProgressView().tint(Theme.mint)
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: fullBleed ? 0 : 10, style: .continuous))
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    let px = max(0, min(1, value.location.x / max(1, size.width)))
-                    let py = max(0, min(1, value.location.y / max(1, size.height)))
-                    let sx = min(native.w - 1, Int(px * CGFloat(native.w)))
-                    let sy = min(native.h - 1, Int(py * CGFloat(native.h)))
-                    if !touchActive {
-                        touchActive = true
-                        lastX = sx
-                        lastY = sy
-                        engine.touch(phase: 0, x: sx, y: sy)
-                    } else if sx != lastX || sy != lastY {
-                        lastX = sx
-                        lastY = sy
-                        engine.touch(phase: 1, x: sx, y: sy)
-                    }
-                }
-                .onEnded { _ in
-                    releaseTouch()
-                }
-        )
-        .frame(maxWidth: .infinity)
-        .accessibilityElement()
-        .accessibilityLabel("SquatchWatch display")
-        .accessibilityHint("Touch and drag to use the firmware screens")
-        .onAppear { frame = engine.currentFrame }
-        .onReceive(engine.framePublisher) { update in
-            frame = update
-        }
-        .onChange(of: scenePhase) { phase in
-            if phase != .active {
-                releaseTouch()
-            }
-        }
-        .onDisappear { releaseTouch() }
-    }
-
-    private func releaseTouch() {
-        guard touchActive else { return }
-        touchActive = false
-        lastX = -1
-        lastY = -1
-        engine.touch(phase: 2, x: 0, y: 0)
     }
 }

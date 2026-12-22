@@ -11,6 +11,7 @@ test/out/
 # The iPhone project keeps its own ignore list in sim/ios/.gitignore.
 sim/*.exe
 sim/build/
+sim/ios-test-data/
 sim/pc/radio_helper/bin/
 sim/pc/radio_helper/obj/
 sim/pc/radio_helper/publish/

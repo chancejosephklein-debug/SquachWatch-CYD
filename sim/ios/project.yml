@@ -21,6 +21,8 @@ targets:
     sources:
       - path: App/SquachWatchApp.swift
       - path: App/ContentView.swift
+      - path: App/Theme.swift
+      - path: App/EngineCanvas.swift
       - path: App/EngineController.swift
       - path: App/BleManager.swift
       - path: App/LocationManager.swift
@@ -150,6 +152,7 @@ targets:
           - SQUACH_MESH=1
           - CYD_GPS=1
           - BOOT_SIGNAL=1
+          - SQW_IOS=1
 
 schemes:
   SquachWatch:
