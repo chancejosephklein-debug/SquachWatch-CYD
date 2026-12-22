@@ -30,6 +30,15 @@ private extension View {
     func cardStyle() -> some View {
         modifier(CardStyle())
     }
+
+    @ViewBuilder
+    func shadowIf(_ enabled: Bool, color: Color, radius: CGFloat) -> some View {
+        if enabled {
+            shadow(color: color, radius: radius)
+        } else {
+            self
+        }
+    }
 }
 
 private struct Pill: View {
@@ -64,6 +73,7 @@ struct ContentView: View {
 
     @State private var selectedProfile: Int = 0
     @State private var rssiText: String = "-50"
+    @State private var isFullScreen = false
 
     init() {
         let engine = EngineController()
@@ -83,34 +93,19 @@ struct ContentView: View {
     }
 
     var body: some View {
-        GeometryReader { screen in
-            let contentWidth = min(max(1, screen.size.width - 28), 532)
-            let canvasHeight = max(180, min(360, screen.size.height * 0.42))
+        GeometryReader { safe in
             ZStack {
                 Palette.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 12) {
-                        header
-                        EngineCanvas(
-                            engine: engine,
-                            maxWidth: contentWidth,
-                            maxHeight: canvasHeight
-                        )
-                        radioCard
-                        locationCard
-                        demoCard
-                        notes
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-                    .padding(.bottom, 18)
-                    .frame(maxWidth: 560)
-                    .frame(maxWidth: .infinity)
+                if isFullScreen {
+                    fullScreenContent(insets: safe.safeAreaInsets)
+                } else {
+                    normalContent(size: safe.size)
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
         }
         .preferredColorScheme(.dark)
+        .statusBarHidden(isFullScreen)
+        .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             let active = scenePhase == .active
@@ -129,8 +124,69 @@ struct ContentView: View {
         }
     }
 
+    private func normalContent(size: CGSize) -> some View {
+        let contentWidth = min(max(1, size.width - 28), 532)
+        let canvasHeight = max(180, min(360, size.height * 0.42))
+        return ScrollView {
+            VStack(spacing: 12) {
+                header
+                EngineCanvas(
+                    engine: engine,
+                    maxWidth: contentWidth,
+                    maxHeight: canvasHeight
+                )
+                radioCard
+                locationCard
+                demoCard
+                notes
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 18)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    // Full screen shows only the firmware display. The canvas fills the whole
+    // screen, and a small Exit button stays in the top corner at all times.
+    private func fullScreenContent(insets: EdgeInsets) -> some View {
+        GeometryReader { full in
+            ZStack {
+                Color.black
+                EngineCanvas(
+                    engine: engine,
+                    maxWidth: full.size.width,
+                    maxHeight: full.size.height,
+                    fullBleed: true
+                )
+                .frame(width: full.size.width, height: full.size.height)
+            }
+        }
+        .ignoresSafeArea()
+        .overlay(alignment: .topTrailing) {
+            Button {
+                isFullScreen = false
+            } label: {
+                Label("Exit", systemImage: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(Palette.cyan)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(Palette.background.opacity(0.78))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Palette.stroke, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Exit full screen")
+            .padding(.top, insets.top + 6)
+            .padding(.trailing, insets.trailing + 10)
+        }
+    }
+
     private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "binoculars.fill")
                     .font(.system(size: 16, weight: .bold))
@@ -139,11 +195,27 @@ struct ContentView: View {
                     .font(.system(size: 19, weight: .heavy, design: .monospaced))
                     .foregroundColor(Palette.cyan)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.7)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
             Pill(text: engine.stateText, color: stateColor, dot: true)
                 .accessibilityLabel("Firmware state: \(engine.stateText)")
+            Button {
+                isFullScreen = true
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(Palette.cyan)
+                    .frame(width: 44, height: 44)
+                    .background(Palette.field)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Palette.stroke, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Full screen")
         }
     }
 
@@ -323,6 +395,9 @@ struct EngineCanvas: View {
     let engine: EngineController
     let maxWidth: CGFloat
     let maxHeight: CGFloat
+    var fullBleed: Bool = false
+
+    private var cornerRadius: CGFloat { fullBleed ? 0 : 12 }
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var frame: EngineFrame?
@@ -356,12 +431,14 @@ struct EngineCanvas: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Palette.stroke, lineWidth: 1)
-        )
-        .shadow(color: Palette.stroke.opacity(0.6), radius: 10)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay {
+            if !fullBleed {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Palette.stroke, lineWidth: 1)
+            }
+        }
+        .shadowIf(!fullBleed, color: Palette.stroke.opacity(0.6), radius: 10)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
