@@ -1,14 +1,16 @@
 import SwiftUI
 import UIKit
 
-// Squatcher: a tabbed shell around the SquatchWatch-CYD firmware engine.
-//   Watch   - the live firmware display, full screen mode and a status glance
+// Squatcher: a four-tab shell around the SquatchWatch-CYD firmware engine.
+//   Watch   - live firmware display, full screen and an instrument readout
+//   Log     - detections from the firmware CSV log, newest first
 //   Tester  - demo triggers that fake detections without a nearby device
-//   Signals - radio status: Bluetooth LE, Location and the iPhone Wi-Fi limit
-// The engine, BLE scanner and location manager live here, above the tabs, so
-// they keep running while the user moves between tabs.
+//   Signals - Bluetooth LE, Location and the iPhone Wi-Fi limit
+// The engine, BLE scanner, location manager and log reader live here, above
+// the tabs, so they keep running while the user moves between tabs.
 enum AppTab: Hashable {
     case watch
+    case log
     case tester
     case signals
 }
@@ -18,6 +20,7 @@ struct ContentView: View {
     @StateObject private var engine: EngineController
     @StateObject private var ble: BleManager
     @StateObject private var location: LocationManager
+    @StateObject private var log: DetectionLogStore
 
     @AppStorage("demoProfile") private var selectedProfile: Int = -1
     @AppStorage("demoRssi") private var rssiText: String = "-50"
@@ -38,6 +41,7 @@ struct ContentView: View {
         _engine = StateObject(wrappedValue: engine)
         _ble = StateObject(wrappedValue: ble)
         _location = StateObject(wrappedValue: location)
+        _log = StateObject(wrappedValue: DetectionLogStore())
     }
 
     var body: some View {
@@ -51,6 +55,9 @@ struct ContentView: View {
                         watchPage(safe: safe)
                             .tabItem { Label("Watch", systemImage: "binoculars.fill") }
                             .tag(AppTab.watch)
+                        logPage
+                            .tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
+                            .tag(AppTab.log)
                         testerPage
                             .tabItem { Label("Tester", systemImage: "bolt.fill") }
                             .tag(AppTab.tester)
@@ -59,6 +66,12 @@ struct ContentView: View {
                             .tag(AppTab.signals)
                     }
                     .tint(Theme.mint)
+                    .overlay(alignment: .top) {
+                        if showAlertBanner {
+                            alertBanner
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.18), value: showAlertBanner)
                 }
             }
         }
@@ -91,7 +104,7 @@ struct ContentView: View {
 
     private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 content()
             }
             .padding(.horizontal, 16)
@@ -113,26 +126,69 @@ struct ContentView: View {
                     .accessibilityLabel("Firmware screen: \(displayState)")
             }
             display(width: width, canvasMaxHeight: canvasMaxHeight)
-            VStack(spacing: 4) {
-                Text(bleGlance)
-                Text(location.statusText)
-                    .monospacedDigit()
+            Panel {
+                HStack(spacing: 0) {
+                    Readout(value: bleValue, label: "Bluetooth", tint: bleTint)
+                    stripDivider
+                    Readout(value: ble.poweredOn ? ble.adverts.formatted() : "—", label: "Adverts")
+                    stripDivider
+                    Readout(value: location.accuracyText, label: "Location")
+                }
+                .padding(.vertical, 11)
             }
-            .font(.footnote)
-            .foregroundColor(Theme.textSecondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            Text("Tap the display to use SquatchWatch.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .frame(maxWidth: .infinity)
         }
+    }
+
+    private var logPage: some View {
+        page {
+            PageHeader(title: "Log", subtitle: logSubtitle) {
+                if let url = log.fileURL {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(Theme.mint)
+                            .frame(width: 40, height: 40)
+                            .background(Theme.panel, in: Circle())
+                            .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                    }
+                    .accessibilityLabel("Share the log file")
+                }
+            }
+            if log.entries.isEmpty {
+                Panel {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("No detections yet")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("Rows appear here as soon as the watch or the Tester writes a log.")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(Metrics.rowPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Panel {
+                    ForEach(log.entries.indices, id: \.self) { index in
+                        if index > 0 { RowDivider() }
+                        LogRow(entry: log.entries[index])
+                    }
+                }
+                if log.isTrimmed {
+                    Text("Newest \(DetectionLogStore.maxRows) rows shown.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textTertiary)
+                        .padding(.horizontal, 4)
+                }
+            }
+        }
+        .refreshable { log.refresh() }
     }
 
     private var testerPage: some View {
         page {
-            PageHeader(title: "Tester", subtitle: "Send fake detections to test alert screens.")
+            PageHeader(title: "Tester")
             Panel {
                 profileRow
                 RowDivider()
@@ -140,17 +196,16 @@ struct ContentView: View {
                 RowDivider()
                 triggerButton
             }
-            Text("A demo alert writes a CSV row and vibrates like a real alert. Pick a profile, set the RSSI, then tap Trigger Demo Alert.")
+            Text("Writes a log row and vibrates like a real alert.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var signalsPage: some View {
         page {
-            PageHeader(title: "Signals", subtitle: "What this iPhone can hear right now.")
+            PageHeader(title: "Signals")
             Panel {
                 bleRow
                 RowDivider()
@@ -158,7 +213,7 @@ struct ContentView: View {
                 RowDivider()
                 wifiRow
             }
-            Text("Squatcher runs the SquatchWatch-CYD 1.56.0 engine. CSV logs are in the Files app under On My iPhone › Squatcher › SquachWatch-Logs.")
+            Text("Engine 1.56.0 · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
@@ -177,9 +232,9 @@ struct ContentView: View {
             )
             .padding(6)
             .background(Color.black)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(Color.white.opacity(0.08), lineWidth: 1)
             )
 
@@ -199,28 +254,91 @@ struct ContentView: View {
         }
     }
 
-    private var bleGlance: String {
-        guard ble.poweredOn else { return ble.stateText }
-        let count = ble.adverts.formatted()
-        return ble.scanning ? "Bluetooth LE scanning · \(count) adverts" : "Bluetooth LE paused · \(count) adverts"
+    private var stripDivider: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(width: 1, height: 26)
+    }
+
+    private enum BleMode {
+        case scanning
+        case paused
+        case off
+        case unavailable
+    }
+
+    private var bleMode: BleMode {
+        if ble.poweredOn { return ble.scanning ? .scanning : .paused }
+        return ble.needsSettings ? .off : .unavailable
+    }
+
+    private var bleValue: String {
+        switch bleMode {
+        case .scanning: return "Scanning"
+        case .paused: return "Paused"
+        case .off: return "Off"
+        case .unavailable: return "—"
+        }
+    }
+
+    // MARK: Alert banner
+
+    // Only the real alert screens count. The Settings > MY ALERTS list has
+    // "ALERTS" in its name but is not an alert.
+    private var alertOpen: Bool {
+        let state = engine.stateText.uppercased()
+        return state == "ALERT" || state == "WATCH_ALERT"
+    }
+
+    private var showAlertBanner: Bool {
+        alertOpen && selectedTab != .watch
+    }
+
+    private var alertBanner: some View {
+        Button {
+            selectedTab = .watch
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.bold))
+                Text("Alert open — tap to view")
+                    .font(.footnote.weight(.bold))
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundColor(Color(red: 0.11, green: 0.05, blue: 0.07))
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(Theme.coral, in: Capsule())
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Alert open. Tap to view the display.")
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: Signal rows
 
     private var bleTint: Color {
-        if ble.poweredOn { return Theme.mint }
-        return ble.needsSettings ? Theme.coral : Theme.textTertiary
+        switch bleMode {
+        case .scanning: return Theme.mint
+        case .paused: return Theme.amber
+        case .off: return Theme.coral
+        case .unavailable: return Theme.textTertiary
+        }
     }
 
     private var bleRow: some View {
-        StatusRow(
-            icon: "dot.radiowaves.left.and.right",
-            tint: bleTint,
+        DotRow(
+            color: bleTint,
             title: "Bluetooth LE",
             subtitle: bleSubtitle,
             digits: ble.poweredOn
         ) {
-            if ble.poweredOn {
+            switch bleMode {
+            case .scanning, .paused:
                 SmallButton(
                     title: ble.scanning ? "Pause" : "Resume",
                     systemImage: ble.scanning ? "pause.fill" : "play.fill",
@@ -229,8 +347,10 @@ struct ContentView: View {
                     ble.toggleScan()
                 }
                 .accessibilityLabel(ble.scanning ? "Pause Bluetooth scanning" : "Resume Bluetooth scanning")
-            } else if ble.needsSettings {
+            case .off:
                 settingsButton(label: "Open iPhone settings for Bluetooth")
+            case .unavailable:
+                EmptyView()
             }
         }
     }
@@ -242,12 +362,11 @@ struct ContentView: View {
     }
 
     private var locationRow: some View {
-        StatusRow(
-            icon: "location.fill",
-            tint: location.needsSettings ? Theme.coral : Theme.mint,
+        DotRow(
+            color: location.needsSettings ? Theme.coral : (location.fixAvailable ? Theme.mint : Theme.textTertiary),
             title: "Location",
             subtitle: location.statusText,
-            digits: true
+            digits: location.fixAvailable
         ) {
             if location.needsSettings {
                 settingsButton(label: "Open iPhone settings for Location")
@@ -256,11 +375,10 @@ struct ContentView: View {
     }
 
     private var wifiRow: some View {
-        StatusRow(
-            icon: "wifi.slash",
-            tint: Theme.textTertiary,
+        DotRow(
+            color: Theme.textTertiary,
             title: "Wi-Fi",
-            subtitle: "iPhone does not let apps scan nearby Wi-Fi networks. The WIFI screen inside the display needs the PC or CYD build.",
+            subtitle: "iPhone blocks app Wi-Fi scans. Use the PC or CYD build.",
             titleColor: .white.opacity(0.75)
         )
     }
@@ -288,25 +406,22 @@ struct ContentView: View {
                 }
             }
         } label: {
-            HStack(spacing: 12) {
-                IconTile(systemName: "waveform", tint: Theme.amber)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Profile")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                    Text(selectedProfileTitle)
-                        .font(.footnote)
-                        .foregroundColor(Theme.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
+            HStack(spacing: 10) {
+                Text("Profile")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
                 Spacer(minLength: 8)
+                Text(selectedProfileTitle)
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundColor(Theme.textTertiary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.vertical, 14)
             .contentShape(Rectangle())
         }
         .disabled(engine.catalog.isEmpty)
@@ -314,13 +429,12 @@ struct ContentView: View {
     }
 
     private var rssiRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            IconTile(systemName: "antenna.radiowaves.left.and.right", tint: Theme.amber)
+        HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Signal strength")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
-                Text("RSSI in dBm, from -100 to 0")
+                Text("RSSI in dBm, -100 to 0")
                     .font(.footnote)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -342,7 +456,7 @@ struct ContentView: View {
                 .onSubmit { triggerDemo() }
                 .accessibilityLabel("RSSI in dBm")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 12)
     }
 
@@ -361,7 +475,7 @@ struct ContentView: View {
         .disabled(engine.catalog.isEmpty)
         .opacity(engine.catalog.isEmpty ? 0.4 : 1)
         .padding(12)
-        .accessibilityHint("Sends a fake detection to test alert screens")
+        .accessibilityHint("Sends a fake detection and shows the alert on the Watch tab")
     }
 
     // MARK: Full screen
@@ -409,10 +523,18 @@ struct ContentView: View {
     }
 
     private var stateColor: Color {
+        if alertOpen { return Theme.coral }
         let state = engine.stateText.uppercased()
-        if state.contains("ALERT") { return Theme.coral }
-        if state.contains("CLEAR") || state.contains("HUNT") || state.contains("SENSING") { return Theme.mint }
+        if state == "CLEAR" || state == "HUNT" || state == "SENSING" { return Theme.mint }
         return Color.white.opacity(0.7)
+    }
+
+    private var logSubtitle: String? {
+        guard log.fileURL != nil else { return nil }
+        let trimmed = log.isTrimmed
+        let count = trimmed ? "\(log.entries.count)+" : "\(log.entries.count)"
+        let noun = log.entries.count == 1 && !trimmed ? "detection" : "detections"
+        return "\(count) \(noun) · \(log.dayTitle)"
     }
 
     private var selectedProfileTitle: String {
@@ -440,6 +562,7 @@ struct ContentView: View {
         let typed = Int(rssiText.trimmingCharacters(in: .whitespaces)) ?? -50
         let rssi = max(-100, min(0, typed))
         engine.trigger(profile: selectedProfile, rssi: rssi)
+        selectedTab = .watch
     }
 
     private func openSettings() {

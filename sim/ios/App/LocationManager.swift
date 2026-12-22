@@ -8,6 +8,9 @@ import Combine
 // This works only while the app is in the foreground.
 final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var statusText = "Location off"
+    // Accuracy of the current fix for the Watch readout ("±3 m"), or "—".
+    @Published private(set) var accuracyText = "—"
+    @Published private(set) var fixAvailable = false
     // True when iOS denied location, so the screen can offer a Settings button.
     @Published private(set) var needsSettings = false
 
@@ -40,6 +43,8 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
             beginUpdates()
         case .denied, .restricted:
             needsSettings = true
+            fixAvailable = false
+            accuracyText = "—"
             statusText = "Location is off. Allow it in Settings."
         @unknown default:
             statusText = "Location state is unknown."
@@ -50,6 +55,8 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         refreshTimer?.invalidate()
         refreshTimer = nil
         lastFix = nil
+        fixAvailable = false
+        accuracyText = "—"
         manager.stopUpdatingLocation()
     }
 
@@ -97,10 +104,15 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         let acc = loc.horizontalAccuracy
         let epoch = Int64(loc.timestamp.timeIntervalSince1970)
         lastFix = (lat, lon, acc, epoch)
+        fixAvailable = true
         sendLastFix()
         let next = String(format: "%.5f, %.5f  (±%.0f m)", lat, lon, acc)
         if next != statusText {
             statusText = next
+        }
+        let nextAccuracy = String(format: "±%.0f m", acc)
+        if nextAccuracy != accuracyText {
+            accuracyText = nextAccuracy
         }
     }
 }

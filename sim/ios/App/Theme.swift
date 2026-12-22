@@ -1,8 +1,9 @@
 import SwiftUI
 
-// Shared look for the Squatcher app shell: dark, quiet "ink" surface around
-// the bright firmware display. One brand accent (mint), one warm accent
-// (amber) for the tester tools, and coral only for alerts and problems.
+// Shared look for the Squatcher app shell: a dark, quiet instrument panel
+// around the bright firmware display. Mint marks live and OK states, amber is
+// for the tester tools, coral is for alerts and problems. Everything else
+// stays neutral so the data reads first.
 enum Theme {
     static let ink = Color(red: 0.035, green: 0.047, blue: 0.05)
     static let panel = Color(red: 0.078, green: 0.098, blue: 0.102)
@@ -18,22 +19,6 @@ enum Theme {
 
 enum Metrics {
     static let rowPadding: CGFloat = 14
-    static let iconSize: CGFloat = 30
-    static let iconSpacing: CGFloat = 12
-    static let dividerInset = rowPadding + iconSize + iconSpacing
-}
-
-struct IconTile: View {
-    let systemName: String
-    let tint: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundColor(tint)
-            .frame(width: Metrics.iconSize, height: Metrics.iconSize)
-            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
 }
 
 // Rounded card that groups rows and controls.
@@ -48,9 +33,9 @@ struct Panel<Content: View>: View {
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(Theme.hairline, lineWidth: 1)
             )
     }
@@ -61,14 +46,14 @@ struct RowDivider: View {
         Rectangle()
             .fill(Theme.hairline)
             .frame(height: 1)
-            .padding(.leading, Metrics.dividerInset)
+            .padding(.leading, Metrics.rowPadding)
     }
 }
 
-// One settings-style row: icon tile, title, subtitle and an optional control.
-struct StatusRow<Accessory: View>: View {
-    let icon: String
-    let tint: Color
+// Status row with a small LED-style dot. The dot color carries the state, so
+// the text can stay short.
+struct DotRow<Accessory: View>: View {
+    let color: Color
     let title: String
     let subtitle: String
     var titleColor: Color = .white
@@ -76,16 +61,14 @@ struct StatusRow<Accessory: View>: View {
     let accessory: Accessory
 
     init(
-        icon: String,
-        tint: Color,
+        color: Color,
         title: String,
         subtitle: String,
         titleColor: Color = .white,
         digits: Bool = false,
         @ViewBuilder accessory: () -> Accessory
     ) {
-        self.icon = icon
-        self.tint = tint
+        self.color = color
         self.title = title
         self.subtitle = subtitle
         self.titleColor = titleColor
@@ -94,8 +77,10 @@ struct StatusRow<Accessory: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: Metrics.iconSpacing) {
-            IconTile(systemName: icon, tint: tint)
+        HStack(alignment: .center, spacing: 12) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -109,18 +94,19 @@ struct StatusRow<Accessory: View>: View {
             accessory
         }
         .padding(.horizontal, Metrics.rowPadding)
-        .padding(.vertical, 12)
+        .padding(.vertical, 13)
     }
 }
 
-extension StatusRow where Accessory == EmptyView {
-    init(icon: String, tint: Color, title: String, subtitle: String, titleColor: Color = .white, digits: Bool = false) {
-        self.init(icon: icon, tint: tint, title: title, subtitle: subtitle, titleColor: titleColor, digits: digits) {
+extension DotRow where Accessory == EmptyView {
+    init(color: Color, title: String, subtitle: String, titleColor: Color = .white, digits: Bool = false) {
+        self.init(color: color, title: title, subtitle: subtitle, titleColor: titleColor, digits: digits) {
             EmptyView()
         }
     }
 }
 
+// Firmware screen name at the top of the Watch tab.
 struct StatusChip: View {
     let text: String
     let color: Color
@@ -163,7 +149,33 @@ struct SmallButton: View {
     }
 }
 
-// Title row at the top of each tab, with optional trailing status.
+// One column of the instrument strip: a monospaced value over a small caps
+// label, like a readout on a handheld meter.
+struct Readout: View {
+    let value: String
+    let label: String
+    var tint: Color = .white
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(value)
+                .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                .foregroundColor(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.7)
+                .textCase(.uppercase)
+                .foregroundColor(Theme.textTertiary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// Title row at the top of each tab, with an optional data subtitle and
+// trailing control.
 struct PageHeader<Trailing: View>: View {
     let title: String
     let subtitle: String?
@@ -179,7 +191,8 @@ struct PageHeader<Trailing: View>: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(.title, design: .rounded).weight(.bold))
+                    .font(.system(size: 30, weight: .bold))
+                    .tracking(-0.4)
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
