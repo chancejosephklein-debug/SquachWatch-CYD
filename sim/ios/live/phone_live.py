@@ -188,7 +188,8 @@ def cmd_live(args):
     if rc != 0:
         print(
             "Live mirror failed. It needs an iOS 27+ iPhone, Developer Mode "
-            "and the mounted developer image."
+            "and the mounted developer image. If the error says the camera or "
+            "microphone is in use, close the app that holds it and try again."
         )
     return rc
 

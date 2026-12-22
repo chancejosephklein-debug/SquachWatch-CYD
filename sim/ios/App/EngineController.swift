@@ -2,12 +2,15 @@ import Foundation
 import CoreGraphics
 import Combine
 import UIKit
+import os.log
 
-// Firmware Serial lines go to NSLog so they appear in Xcode's console and in
-// `pymobiledevice3 syslog live -m SquachWatch` while the app runs on the phone.
+// Firmware Serial lines go to the unified log as public text so they appear in
+// Xcode's console and in `pymobiledevice3 syslog live -m SquachWatch` while the
+// app runs on the phone. NSLog hides its message as <private> in syslog.
+private let squachWatchLog = OSLog(subsystem: "com.squachwatch.iphone", category: "firmware")
 private func squachWatchLogSink(_ text: UnsafePointer<CChar>?) {
     guard let text = text else { return }
-    NSLog("SquachWatch: %@", String(cString: text))
+    os_log("SquachWatch: %{public}@", log: squachWatchLog, type: .default, String(cString: text))
 }
 
 struct DemoProfile: Identifiable, Hashable {
