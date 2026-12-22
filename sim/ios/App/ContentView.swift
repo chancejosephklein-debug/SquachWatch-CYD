@@ -15,12 +15,21 @@ enum AppTab: Hashable {
     case signals
 }
 
+private struct CatalogGroup: Identifiable {
+    let type: String
+    let items: [DemoProfile]
+    var id: String { type }
+}
+
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var engine: EngineController
     @StateObject private var ble: BleManager
     @StateObject private var location: LocationManager
     @StateObject private var log: DetectionLogStore
+    // Demo profiles in catalog order, one group per detection type, for the
+    // Tester submenus.
+    private let catalogGroups: [CatalogGroup]
 
     @AppStorage("demoProfile") private var selectedProfile: Int = -1
     @AppStorage("demoRssi") private var rssiText: String = "-50"
@@ -42,6 +51,16 @@ struct ContentView: View {
         _ble = StateObject(wrappedValue: ble)
         _location = StateObject(wrappedValue: location)
         _log = StateObject(wrappedValue: DetectionLogStore())
+        var order: [String] = []
+        var byType: [String: [DemoProfile]] = [:]
+        for profile in engine.catalog {
+            if byType[profile.type] == nil {
+                order.append(profile.type)
+                byType[profile.type] = []
+            }
+            byType[profile.type]?.append(profile)
+        }
+        catalogGroups = order.map { CatalogGroup(type: $0, items: byType[$0] ?? []) }
     }
 
     var body: some View {
@@ -394,14 +413,18 @@ struct ContentView: View {
 
     private var profileRow: some View {
         Menu {
-            ForEach(engine.catalog) { profile in
-                Button {
-                    selectedProfile = profile.id
-                } label: {
-                    if profile.id == selectedProfile {
-                        Label("\(profile.type) · \(profile.label)", systemImage: "checkmark")
-                    } else {
-                        Text("\(profile.type) · \(profile.label)")
+            ForEach(catalogGroups) { group in
+                Menu("\(group.type) (\(group.items.count))") {
+                    ForEach(group.items) { profile in
+                        Button {
+                            selectedProfile = profile.id
+                        } label: {
+                            if profile.id == selectedProfile {
+                                Label(profile.label, systemImage: "checkmark")
+                            } else {
+                                Text(profile.label)
+                            }
+                        }
                     }
                 }
             }
