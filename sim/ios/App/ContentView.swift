@@ -158,7 +158,7 @@ struct ContentView: View {
                 RowDivider()
                 wifiRow
             }
-            Text("Squatcher runs the SquatchWatch-CYD 1.56.0 engine. CSV logs are in the Files app under On My iPhone › Squatcher › SquatchWatch-Logs.")
+            Text("Squatcher runs the SquatchWatch-CYD 1.56.0 engine. CSV logs are in the Files app under On My iPhone › Squatcher › SquachWatch-Logs.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
