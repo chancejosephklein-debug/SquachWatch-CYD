@@ -8,6 +8,8 @@ import Combine
 // This works only while the app is in the foreground.
 final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var statusText = "Location off"
+    // True when iOS denied location, so the screen can offer a Settings button.
+    @Published private(set) var needsSettings = false
 
     private let manager = CLLocationManager()
     private var refreshTimer: Timer?
@@ -30,11 +32,14 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     func start() {
         switch manager.authorizationStatus {
         case .notDetermined:
+            needsSettings = false
             statusText = "Waiting for location permission"
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
+            needsSettings = false
             beginUpdates()
         case .denied, .restricted:
+            needsSettings = true
             statusText = "Location is off. Allow it in Settings."
         @unknown default:
             statusText = "Location state is unknown."
@@ -49,6 +54,7 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     private func beginUpdates() {
+        needsSettings = false
         statusText = "Finding location..."
         manager.startUpdatingLocation()
         // The firmware writes CSV coordinates only for a fix younger than
@@ -70,11 +76,14 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
+            needsSettings = false
             beginUpdates()
         case .denied, .restricted:
             stop()
+            needsSettings = true
             statusText = "Location is off. Allow it in Settings."
         case .notDetermined:
+            needsSettings = false
             statusText = "Waiting for location permission"
         @unknown default:
             statusText = "Location state is unknown."
@@ -89,7 +98,7 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         let epoch = Int64(loc.timestamp.timeIntervalSince1970)
         lastFix = (lat, lon, acc, epoch)
         sendLastFix()
-        let next = String(format: "Location: %.5f, %.5f (+/- %.0f m)", lat, lon, acc)
+        let next = String(format: "%.5f, %.5f  (±%.0f m)", lat, lon, acc)
         if next != statusText {
             statusText = next
         }

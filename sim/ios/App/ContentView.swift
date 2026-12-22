@@ -2,66 +2,178 @@ import SwiftUI
 import UIKit
 import Combine
 
-private enum Palette {
-    static let background = Color(red: 0.03, green: 0.015, blue: 0.055)
-    static let card = Color(red: 0.075, green: 0.03, blue: 0.11)
-    static let field = Color.white.opacity(0.06)
-    static let stroke = Color(red: 0.7, green: 0, blue: 1).opacity(0.28)
-    static let cyan = Color(red: 0, green: 1, blue: 0.96)
-    static let orange = Color(red: 1, green: 0.62, blue: 0.16)
-    static let pink = Color(red: 1, green: 0.29, blue: 0.78)
+// Dark, quiet "ink" shell around the bright firmware display. One brand
+// accent (mint), one warm accent (amber) for the demo tools, and coral only
+// for alerts and problems.
+private enum Theme {
+    static let ink = Color(red: 0.035, green: 0.047, blue: 0.05)
+    static let panel = Color(red: 0.078, green: 0.098, blue: 0.102)
+    static let panelRaised = Color(red: 0.11, green: 0.135, blue: 0.14)
+    static let hairline = Color.white.opacity(0.07)
+    static let mint = Color(red: 0.33, green: 0.90, blue: 0.72)
+    static let amber = Color(red: 1.0, green: 0.70, blue: 0.36)
+    static let coral = Color(red: 1.0, green: 0.42, blue: 0.54)
+    static let sky = Color(red: 0.45, green: 0.76, blue: 1.0)
+    static let textSecondary = Color.white.opacity(0.58)
+    static let textTertiary = Color.white.opacity(0.36)
 }
 
-private struct CardStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        content
+private struct IconTile: View {
+    let systemName: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(tint)
+            .frame(width: Metrics.iconSize, height: Metrics.iconSize)
+            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+private struct Panel<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(Palette.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Theme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Palette.stroke, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1)
             )
     }
 }
 
-private extension View {
-    func cardStyle() -> some View {
-        modifier(CardStyle())
+private enum Metrics {
+    static let rowPadding: CGFloat = 14
+    static let iconSize: CGFloat = 30
+    static let iconSpacing: CGFloat = 12
+    static let dividerInset = rowPadding + iconSize + iconSpacing
+}
+
+private struct RowDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(height: 1)
+            .padding(.leading, Metrics.dividerInset)
+    }
+}
+
+// One settings-style row: icon tile, title, subtitle and an optional control.
+private struct StatusRow<Accessory: View>: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let subtitle: String
+    var titleColor: Color = .white
+    var digits: Bool = false
+    let accessory: Accessory
+
+    init(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        titleColor: Color = .white,
+        digits: Bool = false,
+        @ViewBuilder accessory: () -> Accessory
+    ) {
+        self.icon = icon
+        self.tint = tint
+        self.title = title
+        self.subtitle = subtitle
+        self.titleColor = titleColor
+        self.digits = digits
+        self.accessory = accessory()
     }
 
-    @ViewBuilder
-    func shadowIf(_ enabled: Bool, color: Color, radius: CGFloat) -> some View {
-        if enabled {
-            shadow(color: color, radius: radius)
-        } else {
-            self
+    var body: some View {
+        HStack(alignment: .center, spacing: Metrics.iconSpacing) {
+            IconTile(systemName: icon, tint: tint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(titleColor)
+                Text(subtitle)
+                    .font(digits ? .footnote.monospacedDigit() : .footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            accessory
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 12)
+    }
+}
+
+private extension StatusRow where Accessory == EmptyView {
+    init(icon: String, tint: Color, title: String, subtitle: String, titleColor: Color = .white, digits: Bool = false) {
+        self.init(icon: icon, tint: tint, title: title, subtitle: subtitle, titleColor: titleColor, digits: digits) {
+            EmptyView()
         }
     }
 }
 
-private struct Pill: View {
+private struct SectionTitle: View {
     let text: String
-    var color: Color = Palette.cyan
-    var dot: Bool = false
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.footnote.weight(.semibold))
+            .kerning(0.6)
+            .foregroundColor(Theme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+    }
+}
+
+private struct StatusChip: View {
+    let text: String
+    let color: Color
 
     var body: some View {
         HStack(spacing: 6) {
-            if dot {
-                Circle().fill(color).frame(width: 7, height: 7)
-            }
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
             Text(text)
-                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                .font(.footnote.weight(.semibold))
                 .foregroundColor(color)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.8)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(color.opacity(0.14))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(Palette.stroke, lineWidth: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+private struct SmallButton: View {
+    let title: String
+    let systemImage: String
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(tint)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(tint.opacity(0.14), in: Capsule())
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -71,9 +183,10 @@ struct ContentView: View {
     @StateObject private var ble: BleManager
     @StateObject private var location: LocationManager
 
-    @State private var selectedProfile: Int = 0
-    @State private var rssiText: String = "-50"
+    @AppStorage("demoProfile") private var selectedProfile: Int = -1
+    @AppStorage("demoRssi") private var rssiText: String = "-50"
     @State private var isFullScreen = false
+    @FocusState private var rssiFocused: Bool
 
     init() {
         let engine = EngineController()
@@ -88,18 +201,16 @@ struct ContentView: View {
         _engine = StateObject(wrappedValue: engine)
         _ble = StateObject(wrappedValue: ble)
         _location = StateObject(wrappedValue: location)
-        let initial = engine.catalog.first(where: { $0.label == "Apple AirTag" }) ?? engine.catalog.first
-        _selectedProfile = State(initialValue: initial?.id ?? 0)
     }
 
     var body: some View {
         GeometryReader { safe in
             ZStack {
-                Palette.background.ignoresSafeArea()
+                Theme.ink.ignoresSafeArea()
                 if isFullScreen {
-                    fullScreenContent(insets: safe.safeAreaInsets)
+                    fullScreen(insets: safe.safeAreaInsets)
                 } else {
-                    normalContent(size: safe.size)
+                    main(safe: safe)
                 }
             }
         }
@@ -108,6 +219,7 @@ struct ContentView: View {
         .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            ensureSelectedProfile()
             let active = scenePhase == .active
             ble.handleScenePhase(active: active)
             if active { location.start() } else { location.stop() }
@@ -124,34 +236,280 @@ struct ContentView: View {
         }
     }
 
-    private func normalContent(size: CGSize) -> some View {
-        let contentWidth = min(max(1, size.width - 28), 532)
-        let canvasHeight = max(180, min(360, size.height * 0.42))
+    // MARK: Normal view
+
+    private func main(safe: GeometryProxy) -> some View {
+        let width = min(max(1, safe.size.width - 32), 500)
+        let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
         return ScrollView {
-            VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 20) {
                 header
-                EngineCanvas(
-                    engine: engine,
-                    maxWidth: contentWidth,
-                    maxHeight: canvasHeight
-                )
-                radioCard
-                locationCard
-                demoCard
-                notes
+                display(width: width, canvasMaxHeight: canvasMaxHeight)
+                signalsSection
+                demoSection
+                footer
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-            .padding(.bottom, 18)
-            .frame(maxWidth: 560)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 532)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
     }
 
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "binoculars.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(Theme.mint)
+                Text("SquatchWatch")
+                    .font(.system(.title2, design: .rounded).weight(.bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 8)
+            StatusChip(text: displayState, color: stateColor)
+                .accessibilityLabel("Firmware screen: \(displayState)")
+        }
+        .padding(.top, 2)
+    }
+
+    private func display(width: CGFloat, canvasMaxHeight: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            EngineCanvas(
+                engine: engine,
+                maxWidth: width - 12,
+                maxHeight: canvasMaxHeight - 12
+            )
+            .padding(6)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
+
+            Button {
+                setFullScreen(true)
+            } label: {
+                Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(Theme.mint)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Theme.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows only the Squatch display. Tap Exit Full Screen to come back.")
+        }
+    }
+
+    private var signalsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(text: "Signals")
+            Panel {
+                bleRow
+                RowDivider()
+                locationRow
+                RowDivider()
+                wifiRow
+            }
+        }
+    }
+
+    private var bleTint: Color {
+        if ble.poweredOn { return Theme.mint }
+        return ble.needsSettings ? Theme.coral : Theme.textTertiary
+    }
+
+    private var bleRow: some View {
+        StatusRow(
+            icon: "dot.radiowaves.left.and.right",
+            tint: bleTint,
+            title: "Bluetooth LE",
+            subtitle: bleSubtitle,
+            digits: ble.poweredOn
+        ) {
+            if ble.poweredOn {
+                SmallButton(
+                    title: ble.scanning ? "Pause" : "Resume",
+                    systemImage: ble.scanning ? "pause.fill" : "play.fill",
+                    tint: ble.scanning ? Theme.mint : Theme.amber
+                ) {
+                    ble.toggleScan()
+                }
+                .accessibilityLabel(ble.scanning ? "Pause Bluetooth scanning" : "Resume Bluetooth scanning")
+            } else if ble.needsSettings {
+                settingsButton(label: "Open iPhone settings for Bluetooth")
+            }
+        }
+    }
+
+    private var bleSubtitle: String {
+        guard ble.poweredOn else { return ble.stateText }
+        let count = ble.adverts.formatted()
+        return ble.scanning ? "Scanning · \(count) adverts" : "Paused · \(count) adverts"
+    }
+
+    private var locationRow: some View {
+        StatusRow(
+            icon: "location.fill",
+            tint: location.needsSettings ? Theme.coral : Theme.mint,
+            title: "Location",
+            subtitle: location.statusText,
+            digits: true
+        ) {
+            if location.needsSettings {
+                settingsButton(label: "Open iPhone settings for Location")
+            }
+        }
+    }
+
+    private var wifiRow: some View {
+        StatusRow(
+            icon: "wifi.slash",
+            tint: Theme.textTertiary,
+            title: "Wi-Fi",
+            subtitle: "iPhone does not let apps scan nearby Wi-Fi networks. Wi-Fi scanning works on the PC and CYD builds.",
+            titleColor: .white.opacity(0.75)
+        )
+    }
+
+    private func settingsButton(label: String) -> some View {
+        SmallButton(title: "Open", systemImage: "gearshape.fill", tint: Theme.sky) {
+            openSettings()
+        }
+        .accessibilityLabel(label)
+    }
+
+    // MARK: Demo trigger
+
+    private var demoSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(text: "Demo Trigger")
+            Panel {
+                profileRow
+                RowDivider()
+                rssiRow
+                RowDivider()
+                triggerButton
+            }
+            Text("Sends a fake detection to the app so you can test alert screens without a nearby device.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var profileRow: some View {
+        Menu {
+            ForEach(engine.catalog) { profile in
+                Button {
+                    selectedProfile = profile.id
+                } label: {
+                    if profile.id == selectedProfile {
+                        Label("\(profile.type) · \(profile.label)", systemImage: "checkmark")
+                    } else {
+                        Text("\(profile.type) · \(profile.label)")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                IconTile(systemName: "waveform", tint: Theme.amber)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Profile")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Text(selectedProfileTitle)
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.textTertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .disabled(engine.catalog.isEmpty)
+        .accessibilityLabel("Demo profile: \(selectedProfileTitle)")
+    }
+
+    private var rssiRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            IconTile(systemName: "antenna.radiowaves.left.and.right", tint: Theme.amber)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Signal strength")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                Text("RSSI in dBm, from -100 to 0")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            TextField("-50", text: $rssiText)
+                .keyboardType(.numbersAndPunctuation)
+                .multilineTextAlignment(.center)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundColor(.white)
+                .frame(width: 72, height: 40)
+                .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+                .focused($rssiFocused)
+                .submitLabel(.done)
+                .onSubmit { triggerDemo() }
+                .accessibilityLabel("RSSI in dBm")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private var triggerButton: some View {
+        Button {
+            triggerDemo()
+        } label: {
+            Label("Trigger Demo Alert", systemImage: "bolt.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(Color(red: 0.10, green: 0.07, blue: 0.02))
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Theme.amber, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(engine.catalog.isEmpty)
+        .opacity(engine.catalog.isEmpty ? 0.4 : 1)
+        .padding(12)
+        .accessibilityHint("Sends a fake detection to test alert screens")
+    }
+
+    private var footer: some View {
+        Text("SquachWatch-CYD 1.56.0 engine · CSV logs are in the Files app under On My iPhone › SquatchWatch › SquachWatch-Logs.")
+            .font(.footnote)
+            .foregroundColor(Theme.textTertiary)
+            .padding(.horizontal, 4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: Full screen
+
     // Full screen shows only the firmware display. The canvas fills the whole
-    // screen, and a small Exit button stays in the top corner at all times.
-    private func fullScreenContent(insets: EdgeInsets) -> some View {
+    // screen, and an Exit Full Screen button stays in the top corner at all
+    // times.
+    private func fullScreen(insets: EdgeInsets) -> some View {
         GeometryReader { full in
             ZStack {
                 Color.black
@@ -167,221 +525,67 @@ struct ContentView: View {
         .ignoresSafeArea()
         .overlay(alignment: .topTrailing) {
             Button {
-                isFullScreen = false
+                setFullScreen(false)
             } label: {
                 Label("Exit", systemImage: "arrow.down.right.and.arrow.up.left")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(Palette.cyan)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 44)
-                    .background(Palette.background.opacity(0.78))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Palette.stroke, lineWidth: 1))
+                    .background(Color.black.opacity(0.72), in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Exit full screen")
             .padding(.top, insets.top + 6)
-            .padding(.trailing, insets.trailing + 10)
+            .padding(.trailing, insets.trailing + 12)
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "binoculars.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(Palette.cyan)
-                Text("SQUATCHWATCH")
-                    .font(.system(size: 19, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Palette.cyan)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            Spacer(minLength: 4)
-            Pill(text: engine.stateText, color: stateColor, dot: true)
-                .accessibilityLabel("Firmware state: \(engine.stateText)")
-            Button {
-                isFullScreen = true
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(Palette.cyan)
-                    .frame(width: 44, height: 44)
-                    .background(Palette.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Palette.stroke, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Full screen")
-        }
+    // MARK: Actions and state
+
+    private var displayState: String {
+        engine.stateText.replacingOccurrences(of: "_", with: " ")
     }
 
     private var stateColor: Color {
         let state = engine.stateText.uppercased()
-        if state.contains("ALERT") { return Palette.pink }
-        if state.contains("CLEAR") || state.contains("HUNT") { return Color.green }
-        return Palette.cyan
-    }
-
-    private var radioCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(ble.poweredOn ? Color.green : Color.red)
-                    .frame(width: 9, height: 9)
-                Text("BLUETOOTH LE")
-                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Palette.cyan)
-                Spacer()
-                Pill(
-                    text: ble.scanning ? "SCANNING" : "PAUSED",
-                    color: ble.scanning ? .green : .secondary
-                )
-            }
-            Text(ble.stateText)
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
-            HStack(alignment: .center, spacing: 8) {
-                Text("\(ble.adverts.formatted()) advertisement(s)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 4)
-                Button {
-                    ble.toggleScan()
-                } label: {
-                    Label(ble.scanning ? "Pause" : "Resume",
-                          systemImage: ble.scanning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(Palette.cyan)
-                .controlSize(.small)
-                .disabled(!ble.poweredOn)
-            }
-        }
-        .cardStyle()
-    }
-
-    private var locationCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                Image(systemName: "location.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(Palette.cyan)
-                Text("LOCATION (IPHONE GPS)")
-                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Palette.cyan)
-            }
-            Text(location.statusText)
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .foregroundColor(.white.opacity(0.85))
-                .fixedSize(horizontal: false, vertical: true)
-            Text("When allowed, coordinates go into CSV logs and alert cards through the firmware's phone-position path.")
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .cardStyle()
+        if state.contains("ALERT") { return Theme.coral }
+        if state.contains("CLEAR") || state.contains("HUNT") || state.contains("SENSING") { return Theme.mint }
+        return Color.white.opacity(0.7)
     }
 
     private var selectedProfileTitle: String {
         guard let profile = engine.catalog.first(where: { $0.id == selectedProfile }) else {
-            return "No profile"
+            return "Choose a profile"
         }
         return "\(profile.type) · \(profile.label)"
     }
 
-    private var demoCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("DEMO TRIGGER (SYNTHETIC)")
-                .font(.system(size: 12, weight: .heavy, design: .monospaced))
-                .foregroundColor(Palette.orange)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("PROFILE")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(.secondary)
-                Menu {
-                    ForEach(engine.catalog) { profile in
-                        Button {
-                            selectedProfile = profile.id
-                        } label: {
-                            if profile.id == selectedProfile {
-                                Label("\(profile.type) · \(profile.label)", systemImage: "checkmark")
-                            } else {
-                                Text("\(profile.type) · \(profile.label)")
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(selectedProfileTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Palette.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    )
-                }
-                .disabled(engine.catalog.isEmpty)
-            }
-
-            HStack(spacing: 10) {
-                Text("RSSI")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(.secondary)
-                TextField("RSSI", text: $rssiText)
-                    .keyboardType(.numbersAndPunctuation)
-                    .textFieldStyle(.roundedBorder)
-                    .multilineTextAlignment(.center)
-                    .frame(width: 62)
-                    .submitLabel(.done)
-                Spacer(minLength: 6)
-                Button {
-                    engine.trigger(profile: selectedProfile, rssi: Int(rssiText) ?? -50)
-                } label: {
-                    Label("Trigger", systemImage: "bolt.fill")
-                        .font(.system(size: 13, weight: .bold))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Palette.pink)
-                .disabled(engine.catalog.isEmpty)
-            }
-
-            Text("Use this to test alert screens when no nearby device is present.")
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private func ensureSelectedProfile() {
+        if !engine.catalog.contains(where: { $0.id == selectedProfile }) {
+            let fallback = engine.catalog.first(where: { $0.label == "Apple AirTag" }) ?? engine.catalog.first
+            selectedProfile = fallback?.id ?? 0
         }
-        .cardStyle()
     }
 
-    private var notes: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Wi-Fi scanning is not available on iPhone: iOS does not let apps scan nearby Wi-Fi networks. Bluetooth LE, the firmware screens, alerts and CSV logs work here.")
-            Text("Logs are in the Files app: On My iPhone > SquachWatch > SquachWatch-Logs.")
-        }
-        .font(.system(size: 11))
-        .foregroundColor(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 2)
-        .fixedSize(horizontal: false, vertical: true)
+    private func setFullScreen(_ on: Bool) {
+        rssiFocused = false
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isFullScreen = on
+    }
+
+    private func triggerDemo() {
+        rssiFocused = false
+        let typed = Int(rssiText.trimmingCharacters(in: .whitespaces)) ?? -50
+        let rssi = max(-100, min(0, typed))
+        engine.trigger(profile: selectedProfile, rssi: rssi)
+    }
+
+    private func openSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 }
 
@@ -396,8 +600,6 @@ struct EngineCanvas: View {
     let maxWidth: CGFloat
     let maxHeight: CGFloat
     var fullBleed: Bool = false
-
-    private var cornerRadius: CGFloat { fullBleed ? 0 : 12 }
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var frame: EngineFrame?
@@ -427,18 +629,11 @@ struct EngineCanvas: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
             } else {
-                ProgressView().tint(Palette.cyan)
+                ProgressView().tint(Theme.mint)
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay {
-            if !fullBleed {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Palette.stroke, lineWidth: 1)
-            }
-        }
-        .shadowIf(!fullBleed, color: Palette.stroke.opacity(0.6), radius: 10)
+        .clipShape(RoundedRectangle(cornerRadius: fullBleed ? 0 : 10, style: .continuous))
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -463,6 +658,9 @@ struct EngineCanvas: View {
                 }
         )
         .frame(maxWidth: .infinity)
+        .accessibilityElement()
+        .accessibilityLabel("SquatchWatch display")
+        .accessibilityHint("Touch and drag to use the firmware screens")
         .onAppear { frame = engine.currentFrame }
         .onReceive(engine.framePublisher) { update in
             frame = update

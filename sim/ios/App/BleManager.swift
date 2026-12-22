@@ -10,6 +10,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     @Published private(set) var poweredOn = false
     @Published private(set) var scanning = false
     @Published private(set) var adverts = 0
+    // True when iOS turned Bluetooth off or denied permission, so the screen
+    // can offer a Settings button.
+    @Published private(set) var needsSettings = false
 
     var onAdvertisement: (([UInt8], Int, Int, [UInt8]) -> Void)?
 
@@ -49,32 +52,39 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         switch central.state {
         case .poweredOn:
             poweredOn = true
+            needsSettings = false
             pausedByUser = false
             stateText = "Bluetooth is ready"
             startScan()
         case .poweredOff:
             poweredOn = false
             scanning = false
+            needsSettings = true
             stateText = "Bluetooth is off. Turn it on in Settings."
         case .unauthorized:
             poweredOn = false
             scanning = false
+            needsSettings = true
             stateText = "Bluetooth permission is off. Allow it in Settings."
         case .unsupported:
             poweredOn = false
             scanning = false
+            needsSettings = false
             stateText = "This iPhone does not support Bluetooth LE."
         case .resetting:
             poweredOn = false
             scanning = false
+            needsSettings = false
             stateText = "Bluetooth is restarting..."
         case .unknown:
             poweredOn = false
             scanning = false
+            needsSettings = false
             stateText = "Waiting for Bluetooth..."
         @unknown default:
             poweredOn = false
             scanning = false
+            needsSettings = false
             stateText = "Bluetooth state is unknown."
         }
     }
