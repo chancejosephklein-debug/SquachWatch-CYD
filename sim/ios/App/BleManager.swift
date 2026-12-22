@@ -15,6 +15,8 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     private var central: CBCentralManager!
     private var pausedByUser = false
+    private var advertTotal = 0
+    private var publishTimer: Timer?
 
     override init() {
         super.init()
@@ -23,6 +25,24 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             queue: .main,
             options: [CBCentralManagerOptionShowPowerAlertKey: true]
         )
+        // CoreBluetooth can deliver many advertisements per second. Count
+        // every one for the engine, but refresh the visible counter only a
+        // few times per second so SwiftUI does not redraw on every packet.
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            self?.publishAdvertCount()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        publishTimer = timer
+    }
+
+    deinit {
+        publishTimer?.invalidate()
+    }
+
+    private func publishAdvertCount() {
+        if adverts != advertTotal {
+            adverts = advertTotal
+        }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -110,7 +130,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         if payload.isEmpty { return }
         let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? false
         let addr = AdPayload.pseudoAddress(peripheral.identifier)
-        adverts += 1
+        advertTotal += 1
         onAdvertisement?(addr, rssi, connectable ? 0x00 : 0x03, payload)
     }
 }

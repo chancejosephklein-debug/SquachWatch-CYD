@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import QuartzCore
 import Combine
 import UIKit
 import os.log
@@ -28,20 +29,32 @@ struct EngineFrame {
     let height: Int
 }
 
-// Owns the firmware engine: boots it, ticks the real loop() at 30 Hz, turns
-// its RGB565 frame buffer into a CGImage, and forwards touches and BLE input.
-// Frames go out on framePublisher so only the canvas redraws at 30 Hz; the
-// rest of the screen only redraws when stateText (or BLE status) changes.
-final class EngineController: ObservableObject {
+// Breaks the CADisplayLink -> target retain cycle.
+private final class DisplayLinkProxy: NSObject {
+    weak var controller: EngineController?
+
+    @objc func tick(_ link: CADisplayLink) {
+        controller?.frameTick(link)
+    }
+}
+
+// Owns the firmware engine: boots it, ticks the real loop() at 30 Hz on vsync,
+// turns its RGB565 frame buffer into a CGImage, and forwards touches and BLE
+// input. Frames go out on framePublisher so only the canvas redraws at 30 Hz;
+// the rest of the screen only redraws when stateText (or BLE status) changes.
+final class EngineController: NSObject, ObservableObject {
     @Published private(set) var stateText: String = "BOOT"
 
     let catalog: [DemoProfile]
     let framePublisher = PassthroughSubject<EngineFrame, Never>()
     private(set) var currentFrame: EngineFrame?
-    private var timer: Timer?
     private let alertFeedback = UINotificationFeedbackGenerator()
+    private let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
+    private let linkProxy = DisplayLinkProxy()
+    private var displayLink: CADisplayLink?
+    private var lastStepTime: CFTimeInterval = 0
 
-    init() {
+    override init() {
         let fm = FileManager.default
         let appSupport = (try? fm.url(
             for: .applicationSupportDirectory,
@@ -62,19 +75,29 @@ final class EngineController: ObservableObject {
         sqw_ios_set_paths(nvsPath, logsPath)
         sqw_ios_boot()
         self.catalog = EngineController.loadCatalog()
+
+        super.init()
+
         self.stateText = String(cString: sqw_ios_state())
         alertFeedback.prepare()
         refreshFrame()
 
-        let t = Timer(timeInterval: 0.033, repeats: true) { [weak self] _ in
-            self?.step()
-        }
-        RunLoop.main.add(t, forMode: .common)
-        self.timer = t
+        linkProxy.controller = self
+        let link = CADisplayLink(
+            target: linkProxy,
+            selector: #selector(DisplayLinkProxy.tick(_:))
+        )
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 30,
+            maximum: 60,
+            preferred: 60
+        )
+        link.add(to: .main, forMode: .common)
+        displayLink = link
     }
 
     deinit {
-        timer?.invalidate()
+        displayLink?.invalidate()
     }
 
     private static func loadCatalog() -> [DemoProfile] {
@@ -94,6 +117,24 @@ final class EngineController: ObservableObject {
             out.append(DemoProfile(id: number.intValue, type: type, label: label))
         }
         return out
+    }
+
+    // Paces the firmware at 30 steps per second on display vsync. After a
+    // pause (for example, returning from the background) it restarts cleanly
+    // instead of trying to catch up.
+    fileprivate func frameTick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        if lastStepTime == 0 {
+            lastStepTime = now
+            return
+        }
+        let interval = 1.0 / 30.0
+        guard now - lastStepTime >= interval - 0.002 else { return }
+        lastStepTime += interval
+        if now - lastStepTime > interval * 2 {
+            lastStepTime = now
+        }
+        step()
     }
 
     private func step() {
@@ -124,7 +165,7 @@ final class EngineController: ObservableObject {
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: rgbColorSpace,
             bitmapInfo: info,
             provider: provider,
             decode: nil,

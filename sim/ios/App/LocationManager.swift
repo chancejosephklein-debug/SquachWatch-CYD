@@ -89,6 +89,9 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         let epoch = Int64(loc.timestamp.timeIntervalSince1970)
         lastFix = (lat, lon, acc, epoch)
         sendLastFix()
-        statusText = String(format: "Location: %.5f, %.5f (+/- %.0f m)", lat, lon, acc)
+        let next = String(format: "Location: %.5f, %.5f (+/- %.0f m)", lat, lon, acc)
+        if next != statusText {
+            statusText = next
+        }
     }
 }
