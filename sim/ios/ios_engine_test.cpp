@@ -1,0 +1,197 @@
+// Host-side self-test for the SquachWatch-iOS C++ engine layer.
+//
+// This is NOT the iPhone app. It builds the same firmware + iOS shim sources
+// with the host compiler so the engine API (boot, tick, touch, RGBA frame,
+// BLE input, demo catalog, CSV log) can be checked on Windows/Linux. The
+// Swift/CoreBluetooth/Xcode layer still needs a Mac to build.
+#include "ios_engine.h"
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+static bool contains(const std::string& hay, const char* needle) {
+    return hay.find(needle) != std::string::npos;
+}
+
+static std::string g_logText;
+static void testLogSink(const char* text) {
+    if (text) g_logText += text;
+}
+
+static std::string rowWith(const std::string& csv, const char* needle) {
+    const size_t p = csv.find(needle);
+    if (p == std::string::npos) return std::string();
+    size_t a = csv.rfind('\n', p);
+    a = (a == std::string::npos) ? 0 : a + 1;
+    size_t b = csv.find('\n', p);
+    if (b == std::string::npos) b = csv.size();
+    return csv.substr(a, b - a);
+}
+
+static std::string readLogs(const std::string& logs) {
+    std::string all;
+    std::error_code ec;
+    if (!std::filesystem::exists(logs, ec)) return all;
+    for (const auto& ent : std::filesystem::directory_iterator(logs, ec)) {
+        if (!ent.is_regular_file(ec)) continue;
+        std::ifstream f(ent.path(), std::ios::binary);
+        all.append((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    return all;
+}
+
+int main(int argc, char** argv) {
+    const std::string base = argc > 1 ? argv[1] : "ios-test-data";
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    const std::string nvs = base + "/nvs";
+    const std::string logs = base + "/logs";
+
+    sqw_ios_set_log_sink(testLogSink);
+    sqw_ios_set_paths(nvs.c_str(), logs.c_str());
+    sqw_ios_boot();
+
+    for (int i = 0; i < 205; i++) sqw_ios_tick();
+    if (!contains(g_logText, "[boot] heap at the first loop") ||
+        !contains(g_logText, "starting Bluetooth")) {
+        std::fprintf(stderr, "log sink missing expected firmware lines (%zu chars)\n",
+                     g_logText.size());
+        return 1;
+    }
+    const std::string before = sqw_ios_state();
+    if (before != "COLOR_CHECK" && before != "CLEAR") {
+        std::fprintf(stderr, "unexpected early state: %s\n", before.c_str());
+        return 1;
+    }
+
+    // Touch [ LOOKS GOOD ] on the colour check screen (160, 212).
+    sqw_ios_touch(0, 160, 212);
+    sqw_ios_tick();
+    sqw_ios_touch(2, 0, 0);
+    sqw_ios_tick();
+    const std::string cleared = sqw_ios_state();
+    if (cleared != "CLEAR") {
+        std::fprintf(stderr, "colour-check touch did not reach CLEAR: %s\n", cleared.c_str());
+        return 1;
+    }
+
+    if (sqw_ios_width() != 320 || sqw_ios_height() != 240) {
+        std::fprintf(stderr, "bad frame size: %dx%d\n", sqw_ios_width(), sqw_ios_height());
+        return 1;
+    }
+    const uint8_t* rgba = sqw_ios_rgba();
+    if (!rgba || sqw_ios_rgba_size() != 320 * 240 * 4) {
+        std::fprintf(stderr, "bad RGBA buffer: size=%d\n", sqw_ios_rgba_size());
+        return 1;
+    }
+    bool nonBlack = false;
+    for (int i = 0; i + 3 < sqw_ios_rgba_size(); i += 4) {
+        if (rgba[i] || rgba[i + 1] || rgba[i + 2]) { nonBlack = true; break; }
+    }
+    if (!nonBlack) {
+        std::fprintf(stderr, "frame is all black\n");
+        return 1;
+    }
+
+    // Rotation through the firmware's own corner rotate button on CLEAR.
+    // The touch debounce is 200 ms, so wait >200 ms of virtual time first.
+    for (int i = 0; i < 10; i++) sqw_ios_tick();
+    sqw_ios_touch(0, 300, 20);          // top-right of the 320-wide screen
+    sqw_ios_tick();
+    sqw_ios_touch(2, 0, 0);
+    for (int i = 0; i < 10; i++) sqw_ios_tick();
+    if (sqw_ios_width() != 240 || sqw_ios_height() != 320 ||
+        sqw_ios_rgba_size() != 240 * 320 * 4) {
+        std::fprintf(stderr, "rotation to portrait failed: %dx%d rgba=%d\n",
+                     sqw_ios_width(), sqw_ios_height(), sqw_ios_rgba_size());
+        return 1;
+    }
+    sqw_ios_touch(0, 225, 20);          // top-right of the 240-wide screen
+    sqw_ios_tick();
+    sqw_ios_touch(2, 0, 0);
+    for (int i = 0; i < 10; i++) sqw_ios_tick();
+    if (sqw_ios_width() != 320 || sqw_ios_height() != 240 ||
+        sqw_ios_rgba_size() != 320 * 240 * 4) {
+        std::fprintf(stderr, "rotation back to landscape failed: %dx%d rgba=%d\n",
+                     sqw_ios_width(), sqw_ios_height(), sqw_ios_rgba_size());
+        return 1;
+    }
+
+    // iPhone GPS -> firmware phone-position path (Gnss::phone). Bad values
+    // must be rejected; a good fix must reach the CSV row's lat/lon/acc columns.
+    if (sqw_ios_set_location(91.0, 0.0, 10.0, 0) != 0 ||
+        sqw_ios_set_location(0.0, -181.0, 10.0, 0) != 0 ||
+        sqw_ios_set_location(0.0, 0.0, -1.0, 0) != 0) {
+        std::fprintf(stderr, "invalid location was accepted\n");
+        return 1;
+    }
+    if (!sqw_ios_set_location(49.123456, -121.987654, 12.4, 1790000000LL)) {
+        std::fprintf(stderr, "valid location was rejected\n");
+        return 1;
+    }
+
+    // One merged CoreBluetooth advertisement: flags plus a set-up AirTag's
+    // Find My manufacturer block, with a valid 30-byte AD length (0x1E).
+    // Printable address is C0:11:22:33:44:55 and the NimBLE-order bytes are
+    // reversed, as AdPayload.pseudoAddress() returns them. 0xC0 has top bits
+    // 11, the random-static rule detection.cpp checks for set-up AirTags.
+    const uint8_t addr[6] = { 0x55, 0x44, 0x33, 0x22, 0x11, 0xC0 };
+    uint8_t adv[34];
+    size_t n = 0;
+    adv[n++] = 0x02; adv[n++] = 0x01; adv[n++] = 0x06;                  // flags
+    adv[n++] = 0x1E; adv[n++] = 0xFF; adv[n++] = 0x4C; adv[n++] = 0x00; // Apple
+    adv[n++] = 0x12; adv[n++] = 0x19;                                   // Find My
+    while (n < sizeof adv) adv[n++] = 0x30;
+    if (!sqw_ios_feed_ble(addr, 1, -48, 0x00, adv, (int)n)) {
+        std::fprintf(stderr, "sqw_ios_feed_ble was rejected\n");
+        return 1;
+    }
+    for (int i = 0; i < 6; i++) sqw_ios_tick();
+
+    // Check the BLE row BEFORE any demo trigger, so the demo cannot hide a
+    // broken BLE -> engine -> CSV path.
+    const std::string bleCsv = readLogs(logs);
+    const std::string bleRow = rowWith(bleCsv, "AIRTAG,-48,C0:11:22:33:44:55");
+    if (bleRow.empty()) {
+        std::fprintf(stderr, "BLE AirTag row missing from CSV: %.400s\n", bleCsv.c_str());
+        return 1;
+    }
+    if (!contains(bleRow, ",49.1234560,-121.9876540,12")) {
+        std::fprintf(stderr, "BLE row has no phone location: %s\n", bleRow.c_str());
+        return 1;
+    }
+    if (contains(bleCsv, "AIRTAG,-45")) {
+        std::fprintf(stderr, "demo row appeared before demo trigger\n");
+        return 1;
+    }
+
+    const char* cat = sqw_ios_catalog();
+    if (!cat || cat[0] != '[' || !contains(cat, "Apple AirTag")) {
+        std::fprintf(stderr, "bad catalog: %.80s\n", cat ? cat : "(null)");
+        return 1;
+    }
+    // Swift sends the catalog index as text; also test the type-name form.
+    if (!sqw_ios_demo("0", -46)) {
+        std::fprintf(stderr, "demo trigger by index failed\n");
+        return 1;
+    }
+    sqw_ios_tick();
+    if (!sqw_ios_demo("AIRTAG", -45)) {
+        std::fprintf(stderr, "demo trigger by name failed\n");
+        return 1;
+    }
+    sqw_ios_tick();
+
+    const std::string all = readLogs(logs);
+    if (!contains(all, "AIRTAG,-48,C0:11:22:33:44:55") || !contains(all, "AIRTAG,-45")) {
+        std::fprintf(stderr, "CSV is missing the BLE or demo AIRTAG row: %.500s\n", all.c_str());
+        return 1;
+    }
+    std::printf("IOS_ENGINE_OK state=%s log_dir=%s csv_bytes=%zu fw_log_bytes=%zu\n",
+                sqw_ios_state(), sqw_ios_log_dir(), all.size(), g_logText.size());
+    return 0;
+}

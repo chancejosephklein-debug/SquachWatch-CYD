@@ -1,0 +1,25 @@
+name: Build unsigned iPhone app
+
+# Builds SquachWatch.app for a real iPhone on a GitHub-hosted macOS runner and
+# uploads an unsigned IPA artifact. No signing secrets are needed. Download
+# the artifact and install it with Sideloadly or AltStore on Windows using a
+# personal Apple ID (for your own iPhone only).
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build unsigned IPA
+        working-directory: sim/ios
+        run: bash build_unsigned_ipa.sh
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SquachWatch-unsigned-ipa
+          path: sim/ios/SquachWatch-unsigned.ipa
+          if-no-files-found: error

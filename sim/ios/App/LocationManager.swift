@@ -1,0 +1,94 @@
+import Foundation
+import CoreLocation
+import Combine
+
+// Feeds the iPhone's location into the firmware's existing phone-position path
+// (Gnss::phone), the same path used for a squadmate's FIX frame. Detection CSV
+// rows, alert cards and Places then get coordinates when location is allowed.
+// This works only while the app is in the foreground.
+final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var statusText = "Location off"
+
+    private let manager = CLLocationManager()
+    private var refreshTimer: Timer?
+    private var lastFix: (lat: Double, lon: Double, acc: Double, epoch: Int64)?
+    var onLocation: ((Double, Double, Double, Int64) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    deinit {
+        refreshTimer?.invalidate()
+        manager.stopUpdatingLocation()
+    }
+
+    func start() {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            statusText = "Waiting for location permission"
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            beginUpdates()
+        case .denied, .restricted:
+            statusText = "Location is off. Allow it in Settings."
+        @unknown default:
+            statusText = "Location state is unknown."
+        }
+    }
+
+    func stop() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        lastFix = nil
+        manager.stopUpdatingLocation()
+    }
+
+    private func beginUpdates() {
+        statusText = "Finding location..."
+        manager.startUpdatingLocation()
+        // The firmware writes CSV coordinates only for a fix younger than
+        // 5 seconds, so re-send the last fix while active even if CoreLocation
+        // gives no new update (for example, while standing still).
+        refreshTimer?.invalidate()
+        let t = Timer(timeInterval: 4.0, repeats: true) { [weak self] _ in
+            self?.sendLastFix()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        refreshTimer = t
+    }
+
+    private func sendLastFix() {
+        guard let fix = lastFix else { return }
+        onLocation?(fix.lat, fix.lon, fix.acc, fix.epoch)
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            beginUpdates()
+        case .denied, .restricted:
+            stop()
+            statusText = "Location is off. Allow it in Settings."
+        case .notDetermined:
+            statusText = "Waiting for location permission"
+        @unknown default:
+            statusText = "Location state is unknown."
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last, loc.horizontalAccuracy >= 0 else { return }
+        let lat = loc.coordinate.latitude
+        let lon = loc.coordinate.longitude
+        let acc = loc.horizontalAccuracy
+        let epoch = Int64(loc.timestamp.timeIntervalSince1970)
+        lastFix = (lat, lon, acc, epoch)
+        sendLastFix()
+        statusText = String(format: "Location: %.5f, %.5f (+/- %.0f m)", lat, lon, acc)
+    }
+}

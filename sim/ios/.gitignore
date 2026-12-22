@@ -1,0 +1,8 @@
+SquachWatch.xcodeproj/
+build/
+Payload/
+SquachWatch-unsigned.ipa
+DerivedData/
+xcuserdata/
+*.xcuserstate
+ios-test-data/

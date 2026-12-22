@@ -1,0 +1,167 @@
+name: SquachWatch
+
+options:
+  bundleIdPrefix: com.squachwatch
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
+    CLANG_ENABLE_OBJC_ARC: YES
+
+targets:
+  SquachWatch:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/SquachWatchApp.swift
+      - path: App/ContentView.swift
+      - path: App/EngineController.swift
+      - path: App/BleManager.swift
+      - path: App/LocationManager.swift
+      - path: App/AdPayload.swift
+      - path: App/Assets.xcassets
+      - path: Engine/ios_engine.cpp
+      - path: Engine/ios_sd_log.cpp
+      - path: ../meshcrypto_sim.cpp
+      - path: ../ota_sim.cpp
+      - path: ../updater_screen_sim.cpp
+      - path: ../pc/radio_win.cpp
+      - path: ../../src/theme.cpp
+      - path: ../../src/theater.cpp
+      - path: ../../src/alley_bg.cpp
+      - path: ../../src/art_packs.cpp
+      - path: ../../src/alley/alley_cat.cpp
+      - path: ../../src/alley/alley_mode.cpp
+      - path: ../../src/gnss.cpp
+      - path: ../../src/squachy.cpp
+      - path: ../../src/squachmesh.cpp
+      - path: ../../src/mesh.cpp
+      - path: ../../src/goblin.cpp
+      - path: ../../src/december.cpp
+      - path: ../../src/encounters.cpp
+      - path: ../../src/meshmsg.cpp
+      - path: ../../src/emote_script.cpp
+      - path: ../../src/crowd_bench.cpp
+      - path: ../../src/meshwords.cpp
+      - path: ../../src/meshtalk.cpp
+      - path: ../../src/meshtutor.cpp
+      - path: ../../src/ui_phone.cpp
+      - path: ../../src/qwerty.cpp
+      - path: ../../src/ui_meshmenu.cpp
+      - path: ../../src/ui_meshwarn.cpp
+      - path: ../../src/ui_beaconwarn.cpp
+      - path: ../../src/security.cpp
+      - path: ../../src/ui_security.cpp
+      - path: ../../src/ui_squad.cpp
+      - path: ../../src/ui_meshphrase.cpp
+      - path: ../../src/ui_meshcompose.cpp
+      - path: ../../src/settings.cpp
+      - path: ../../src/lora_myname.cpp
+      - path: ../../src/signatures.cpp
+      - path: ../../src/remote_id.cpp
+      - path: ../../src/clock.cpp
+      - path: ../../src/blackbox.cpp
+      - path: ../../src/log_index.cpp
+      - path: ../../src/bingo.cpp
+      - path: ../../src/ui_bingo.cpp
+      - path: ../../src/dex.cpp
+      - path: ../../src/regulars.cpp
+      - path: ../../src/show_memory.cpp
+      - path: ../../src/places.cpp
+      - path: ../../src/notices.cpp
+      - path: ../../src/ui_dex.cpp
+      - path: ../../src/ui_cryptid_guide.cpp
+      - path: ../../src/detection_info.cpp
+      - path: ../../src/info_card.cpp
+      - path: ../../src/device_info.cpp
+      - path: ../../src/idle_events.cpp
+      - path: ../../src/ui_clear.cpp
+      - path: ../../src/ui_power.cpp
+      - path: ../../src/ui_light.cpp
+      - path: ../../src/status_light.cpp
+      - path: ../../src/pet.cpp
+      - path: ../../src/ui_log.cpp
+      - path: ../../src/ui_alert.cpp
+      - path: ../../src/alert_skin.cpp
+      - path: ../../src/alert_skin_roles.cpp
+      - path: ../../src/tag_ring.cpp
+      - path: ../../src/ui_settings.cpp
+      - path: ../../src/ui_boot.cpp
+      - path: ../../src/ui_colorcheck.cpp
+      - path: ../../src/ui_diagnostics.cpp
+      - path: ../../src/ui_desk.cpp
+      - path: ../../src/ui_signal.cpp
+      - path: ../../src/news_feed.cpp
+      - path: ../../src/ui_zone.cpp
+      - path: ../../src/ui_diary.cpp
+      - path: ../../src/ui_hunt.cpp
+      - path: ../../src/ui_outfit.cpp
+      - path: ../../src/ui_outfit_unlock.cpp
+      - path: ../../src/ignore_list.cpp
+      - path: ../../src/ui_ignorelist.cpp
+      - path: ../../src/ui_detfilter.cpp
+      - path: ../../src/ui_rawscan.cpp
+      - path: ../../src/ui_watchalert.cpp
+      - path: ../../src/ui_update.cpp
+      - path: ../../src/ui_nudge.cpp
+      - path: ../../src/ui_squadupdate.cpp
+      - path: ../../src/ui_invite.cpp
+      - path: ../../src/ui_wifipass.cpp
+      - path: ../../src/ui_sysprops.cpp
+      - path: ../../src/ui_wifinets.cpp
+      - path: ../../src/ui_myalerts.cpp
+      - path: ../../src/my_alerts.cpp
+      - path: ../../src/frame_push.cpp
+      - path: ../../src/frame_prof.cpp
+      - path: ../../src/fast_sprite.cpp
+      - path: ../../src/wardrive_fmt.cpp
+      - path: ../../src/wifi_auth.cpp
+      - path: ../../src/wardrive_seen.cpp
+      - path: ../../src/wardrive_sd.cpp
+      - path: ../../src/sd_row.cpp
+      - path: ../../src/detection.cpp
+      - path: ../../src/main.cpp
+      - path: ../../src/cap_touch.cpp
+      - path: ../../src/touch_cal.cpp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.squachwatch.iphone
+        PRODUCT_NAME: SquachWatch
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: App/SquachWatch-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../pc/radio_inc"
+          - "$(SRCROOT)/../pc"
+          - "$(SRCROOT)/.."
+          - "$(SRCROOT)/../../include"
+          - "$(SRCROOT)/Engine"
+        OTHER_CPLUSPLUSFLAGS: "$(inherited) -include \"$(SRCROOT)/../pc/pc_include.h\" -include \"$(SRCROOT)/../../include/cyd_user_setup.h\""
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - "$(inherited)"
+          - SQUACH_MESH=1
+          - CYD_GPS=1
+          - BOOT_SIGNAL=1
+          - 'FIRMWARE_VERSION="1.56.0-ios"'
+
+schemes:
+  SquachWatch:
+    build:
+      targets:
+        SquachWatch: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
