@@ -678,7 +678,7 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
             txtC(t, "WIFI SCAN OFF", (fx0 + fx1) / 2, cy - 12, HOT);
             t.setTextSize(1);
             txtC(t, "IPHONE HIDES NEARBY WIFI", (fx0 + fx1) / 2, cy + 8, TEXT);
-            txtC(t, "SIGNALS > WI-FI: LOCAL SCAN", (fx0 + fx1) / 2, cy + 20, LABEL);
+            txtC(t, "USE NEARBY WI-FI ON WATCH", (fx0 + fx1) / 2, cy + 20, LABEL);
         } else {
             t.setTextSize(2);
             txtC(t, "NOTHING HEARD", (fx0 + fx1) / 2, cy - 12, ON);

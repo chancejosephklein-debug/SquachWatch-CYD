@@ -10,7 +10,7 @@ import Combine
 // key. The data is a snapshot of past sightings, not a live radio scan, and
 // the screen says so.
 
-enum WifiSecurity: String, Equatable {
+enum WifiSecurity: String, Equatable, Codable {
     case open = "OPEN"
     case wep = "WEP"
     case wpa = "WPA"
@@ -37,7 +37,7 @@ enum WifiSecurity: String, Equatable {
 
 // One network shown in the Signals tab. distance is in meters from the
 // iPhone's current position; lastSeen is when a wardriver last recorded it.
-struct NearbyNetwork: Identifiable, Equatable {
+struct NearbyNetwork: Identifiable, Equatable, Codable {
     let bssid: String
     let ssid: String
     let security: WifiSecurity
@@ -62,6 +62,20 @@ private struct WifiRecord {
     let lon: Double
     let lastSeen: Date?
     let source: String
+}
+
+// Saved shape of the last lookup that found networks. It lives in the app's
+// settings, so the list is still there after a relaunch and one lookup feeds
+// both the Watch tab card and the Signals panel without spending a second
+// WiGLE query. A free WiGLE key allows only a limited number of queries a day.
+private struct CachedWifiLookup: Codable {
+    let savedAt: Date
+    let radius: Double
+    let totalCount: Int
+    let openTotal: Int
+    let weakTotal: Int
+    let sourcesText: String
+    let networks: [NearbyNetwork]
 }
 
 // Gathered on URLSession's background queues, read once on the main queue.
@@ -99,6 +113,12 @@ final class WifiLookupManager: ObservableObject {
     @Published private(set) var sourcesText = ""
     @Published private(set) var isLoading = false
     @Published private(set) var hasSearched = false
+
+    private static let cacheKey = "wifiCacheV1"
+
+    init() {
+        loadCache()
+    }
 
     private var generation = 0
     private let session: URLSession = {
@@ -195,7 +215,14 @@ final class WifiLookupManager: ObservableObject {
             if sorted.isEmpty {
                 // A database error is the reason the list is empty, so say it
                 // in the status line itself, not only under a list that is
-                // not there.
+                // not there. A lookup that failed somewhere (for example the
+                // WiGLE daily limit) keeps the saved result: it is still the
+                // last real answer, so pressing Again too often does not lose
+                // it. Only a clean answer from a database that found nothing
+                // drops the saved result.
+                if result.reachable > 0 && result.notes.isEmpty {
+                    self.clearCache()
+                }
                 if result.reachable == 0 {
                     self.statusText = "No database could be reached. Check the internet connection and try again."
                 } else if !result.notes.isEmpty {
@@ -203,12 +230,60 @@ final class WifiLookupManager: ObservableObject {
                 } else {
                     self.statusText = "No networks recorded within \(whereText) in the public databases."
                 }
-            } else if sorted.count > self.networks.count {
-                self.statusText = "\(sorted.count) networks within \(whereText) · nearest \(self.networks.count) shown"
             } else {
-                self.statusText = "\(sorted.count) \(sorted.count == 1 ? "network" : "networks") within \(whereText)"
+                self.saveCache(radius: radius)
+                if sorted.count > self.networks.count {
+                    self.statusText = "\(sorted.count) networks within \(whereText) · nearest \(self.networks.count) shown"
+                } else {
+                    self.statusText = "\(sorted.count) \(sorted.count == 1 ? "network" : "networks") within \(whereText)"
+                }
             }
         }
+    }
+
+    // MARK: Saved result
+
+    // Put the last saved result back at launch, so the list and the summary
+    // are there without a new database query.
+    private func loadCache() {
+        guard let data = UserDefaults.standard.data(forKey: WifiLookupManager.cacheKey),
+              let cached = try? JSONDecoder().decode(CachedWifiLookup.self, from: data),
+              !cached.networks.isEmpty else { return }
+        networks = cached.networks
+        totalCount = cached.totalCount
+        openTotal = cached.openTotal
+        weakTotal = cached.weakTotal
+        sourcesText = cached.sourcesText
+        hasSearched = true
+        statusText = WifiLookupManager.savedStatus(cached)
+    }
+
+    private func saveCache(radius: Double) {
+        let cached = CachedWifiLookup(
+            savedAt: Date(),
+            radius: radius,
+            totalCount: totalCount,
+            openTotal: openTotal,
+            weakTotal: weakTotal,
+            sourcesText: sourcesText,
+            networks: networks
+        )
+        if let data = try? JSONEncoder().encode(cached) {
+            UserDefaults.standard.set(data, forKey: WifiLookupManager.cacheKey)
+        }
+    }
+
+    private func clearCache() {
+        UserDefaults.standard.removeObject(forKey: WifiLookupManager.cacheKey)
+    }
+
+    private static func savedStatus(_ cached: CachedWifiLookup) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        let when = formatter.string(from: cached.savedAt)
+        let count = cached.totalCount
+        return "Saved \(when) · \(count) \(count == 1 ? "network" : "networks") within \(WifiLookupManager.radiusText(cached.radius))"
     }
 
     // MARK: Sources

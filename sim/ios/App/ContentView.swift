@@ -217,6 +217,15 @@ struct ContentView: View {
                 }
                 .padding(.vertical, 11)
             }
+            // Nearby Wi-Fi from the public database, on the same tab as the
+            // live Bluetooth display. iPhone gives apps no live Wi-Fi scan.
+            WatchWifiCard(
+                wifiLookup: wifiLookup,
+                location: location,
+                wifiRadius: $wifiRadius,
+                wigleName: wigleName,
+                wigleToken: wigleToken
+            )
         }
     }
 
