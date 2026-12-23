@@ -150,17 +150,17 @@ struct ContentView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             ensureSelectedProfile()
             let active = scenePhase == .active
-            ble.handleScenePhase(active: active)
+            ble.handleScenePhase(active: active, background: scenePhase == .background)
             if active { location.start() } else { location.stop() }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            ble.handleScenePhase(active: false)
+            ble.handleScenePhase(active: false, background: true)
             location.stop()
         }
         .onChange(of: scenePhase) { phase in
             let active = phase == .active
-            ble.handleScenePhase(active: active)
+            ble.handleScenePhase(active: active, background: phase == .background)
             if active { location.start() } else { location.stop() }
         }
         .onChange(of: selectedTab) { _ in
@@ -611,6 +611,16 @@ struct ContentView: View {
                     }
                 }
             }
+            Text("A mint label (FLOCK, AXON, META, SKIMMER, AIRTAG and the rest) means the advert matched the firmware's own device tables, the same match a Log tab row gets; the text beside it is the device page heading. Phones and the other kinds (Phones, Audio, Wearables...) come from the device name and the shape of its advert. Typed devices stay at the top of the list.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Scanning runs on every tab while Squatcher is open, and the screen stays on. Keep Squatcher in front while you drive: iOS stops Bluetooth scans when the app goes to the background.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -729,11 +739,7 @@ struct ContentView: View {
                                 .accessibilityLabel("Tracked")
                         }
                     }
-                    Text("\(device.category.rawValue) · \(device.id)")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(Theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    deviceSubtitle(device)
                 }
                 Spacer(minLength: 6)
                 Text("\(device.rssi)")
@@ -750,6 +756,45 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(device.name.isEmpty ? "Unnamed device" : device.name), \(device.category.rawValue), \(device.rssi) dBm")
         .accessibilityHint("Shows signal history and tracking.")
+    }
+
+    // Second line of a nearby-device row. A device the firmware's signature
+    // tables matched gets its type code in a mint capsule (FLOCK, AXON, META,
+    // SKIMMER...) and the device page heading beside it (FLOCK BLE, RAY-BAN
+    // META, HC-05 MODULE...). Everything else shows its kind and, when the
+    // advert gives one, the shape hint ("(iPhone?)", "(audio?)").
+    @ViewBuilder
+    private func deviceSubtitle(_ device: BleDevice) -> some View {
+        if let match = device.match {
+            HStack(spacing: 4) {
+                Text(match.type)
+                    .font(.system(size: 9, weight: .heavy))
+                    .tracking(0.3)
+                    .foregroundColor(Color(red: 0.04, green: 0.09, blue: 0.08))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Theme.mint, in: Capsule())
+                    .fixedSize()
+                Text(matchDetail(match))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        } else {
+            Text(device.categoryLine)
+                .font(.caption2.monospaced())
+                .foregroundColor(Theme.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    // The device page heading when it adds to the type code (FLOCK BLE, AXON
+    // BODY CAM, HC-05 MODULE), else the vendor label (Apple, DroneID).
+    private func matchDetail(_ match: BleMatch) -> String {
+        if !match.title.isEmpty && match.title != match.type { return match.title }
+        return match.vendor.isEmpty ? match.type : match.vendor
     }
 
     @ViewBuilder

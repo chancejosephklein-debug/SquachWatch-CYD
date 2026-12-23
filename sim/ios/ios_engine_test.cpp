@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 static bool contains(const std::string& hay, const char* needle) {
     return hay.find(needle) != std::string::npos;
@@ -276,6 +277,125 @@ int main(int argc, char** argv) {
         const char* odd = sqw_ios_detect_info("NOT_A_TYPE", "", "");
         if (!odd || !contains(odd, "\"title\":\"UNKNOWN\"")) {
             std::fprintf(stderr, "unknown type info wrong: %.200s\n", odd ? odd : "(null)");
+            return 1;
+        }
+    }
+    // ---- BLE scan labels: the Signals tab's label for each live advert -------
+    {
+        auto ad = [](std::vector<uint8_t>& v, uint8_t type, std::vector<uint8_t> data) {
+            v.push_back((uint8_t)(data.size() + 1));
+            v.push_back(type);
+            v.insert(v.end(), data.begin(), data.end());
+        };
+        auto classify = [&](const std::vector<uint8_t>& p) {
+            return std::string(sqw_ios_classify_ble(p.data(), (int)p.size()));
+        };
+        // Flock's radio supplier company ID (0x09C8, XUNTONG).
+        std::vector<uint8_t> flock;
+        ad(flock, 0x01, {0x06});
+        ad(flock, 0xFF, {0xC8, 0x09, 0x00, 0x01, 0x02});
+        std::string r = classify(flock);
+        if (!contains(r, "\"type\":\"FLOCK\"") || !contains(r, "\"title\":\"FLOCK BLE\"") ||
+            !contains(r, "\"vendor\":\"Flock-BLE\"") || !contains(r, "\"conf\":\"HIGH CONF\"")) {
+            std::fprintf(stderr, "FLOCK BLE label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // A Flock external battery names itself "FS Ext Battery".
+        std::vector<uint8_t> batt;
+        ad(batt, 0x01, {0x06});
+        std::string fsName = "FS Ext Battery";
+        ad(batt, 0x09, std::vector<uint8_t>(fsName.begin(), fsName.end()));
+        r = classify(batt);
+        if (!contains(r, "\"type\":\"FLOCK\"") || !contains(r, "\"title\":\"FLOCK POWER\"")) {
+            std::fprintf(stderr, "FLOCK POWER label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // Flock's accessory 128-bit service UUID, little-endian on air.
+        static const uint8_t flockSvcLE[16] = {
+            0x6f, 0x2e, 0x17, 0xdf, 0x14, 0x18, 0xe5, 0x9f,
+            0xa8, 0x46, 0x32, 0x95, 0x38, 0xbb, 0xcc, 0xe8
+        };
+        std::vector<uint8_t> flockUuid;
+        ad(flockUuid, 0x01, {0x06});
+        ad(flockUuid, 0x07, std::vector<uint8_t>(flockSvcLE, flockSvcLE + 16));
+        r = classify(flockUuid);
+        if (!contains(r, "\"type\":\"FLOCK\"") || !contains(r, "\"title\":\"FLOCK BLE\"") ||
+            !contains(r, "\"conf\":\"HIGH CONF\"")) {
+            std::fprintf(stderr, "FLOCK service label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // Ray-Ban Meta's service UUID 0xFD5F (little-endian 5F FD).
+        std::vector<uint8_t> rayban;
+        ad(rayban, 0x01, {0x06});
+        ad(rayban, 0x03, {0x5F, 0xFD});
+        r = classify(rayban);
+        if (!contains(r, "\"type\":\"META\"") || !contains(r, "\"title\":\"RAY-BAN META\"") ||
+            !contains(r, "\"vendor\":\"RayBanMeta\"")) {
+            std::fprintf(stderr, "META label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // Meta's company ID 0x01AB: a Meta radio, not the specific glasses.
+        std::vector<uint8_t> meta;
+        ad(meta, 0x01, {0x06});
+        ad(meta, 0xFF, {0xAB, 0x01, 0x00});
+        r = classify(meta);
+        if (!contains(r, "\"type\":\"META\"") || !contains(r, "\"title\":\"META DEVICE\"") ||
+            !contains(r, "\"vendor\":\"Meta\"") || !contains(r, "\"conf\":\"MED CONF\"")) {
+            std::fprintf(stderr, "META device label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // Axon's body-cam tag "BWCDEVICE" inside a 128-bit UUID field.
+        std::vector<uint8_t> axon;
+        ad(axon, 0x01, {0x06});
+        std::vector<uint8_t> bwc(16, 0);
+        memcpy(bwc.data(), "ECIVEDCWB", 9);   // little-endian on air
+        ad(axon, 0x07, bwc);
+        r = classify(axon);
+        if (!contains(r, "\"type\":\"AXON\"") || !contains(r, "\"title\":\"AXON BODY CAM\"") ||
+            !contains(r, "\"vendor\":\"Axon-BWC\"")) {
+            std::fprintf(stderr, "AXON body cam label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // HC-05: a skimmer module, matched on its advertised name.
+        std::vector<uint8_t> skim;
+        ad(skim, 0x01, {0x06});
+        std::string hc = "HC-05";
+        ad(skim, 0x09, std::vector<uint8_t>(hc.begin(), hc.end()));
+        r = classify(skim);
+        if (!contains(r, "\"type\":\"SKIMMER\"") || !contains(r, "\"title\":\"HC-05 MODULE\"") ||
+            !contains(r, "\"vendor\":\"BLE\"")) {
+            std::fprintf(stderr, "SKIMMER label wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // An unnamed iPhone: Apple's Nearby Info frame (0x10) gives the shape
+        // hint and the Phones category without a detection.
+        std::vector<uint8_t> iphone;
+        ad(iphone, 0x01, {0x06});
+        ad(iphone, 0xFF, {0x4C, 0x00, 0x10, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00});
+        r = classify(iphone);
+        if (!contains(r, "\"type\":\"\"") || !contains(r, "\"hint\":\"(iPhone?)\"") ||
+            !contains(r, "\"cat\":\"PHONES\"")) {
+            std::fprintf(stderr, "iPhone hint wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // A device named like a speaker: the kind comes from the name.
+        std::vector<uint8_t> speaker;
+        ad(speaker, 0x01, {0x06});
+        std::string sp = "Bob's Speaker";
+        ad(speaker, 0x09, std::vector<uint8_t>(sp.begin(), sp.end()));
+        r = classify(speaker);
+        if (!contains(r, "\"type\":\"\"") || !contains(r, "\"hint\":\"(audio?)\"") ||
+            !contains(r, "\"cat\":\"AUDIO\"")) {
+            std::fprintf(stderr, "speaker hint wrong: %s\n", r.c_str());
+            return 1;
+        }
+        // Nothing to go on: empty label, no hint.
+        std::vector<uint8_t> plain;
+        ad(plain, 0x01, {0x06});
+        r = classify(plain);
+        if (!contains(r, "\"type\":\"\"") || !contains(r, "\"hint\":\"\"") ||
+            !contains(r, "\"cat\":\"\"")) {
+            std::fprintf(stderr, "plain advert label wrong: %s\n", r.c_str());
             return 1;
         }
     }

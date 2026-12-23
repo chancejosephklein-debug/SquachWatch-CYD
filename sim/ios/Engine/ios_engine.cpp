@@ -16,9 +16,13 @@
 #include "settings.h"
 #include "detection_info.h"
 #include "device_info.h"
+#include "signatures.h"
+#include "ad_fields.h"
+#include "remote_id.h"
 
 extern "C" void sqw_ios_force_clear(void);   // main.cpp, SQW_IOS builds
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -166,6 +170,25 @@ static std::string jsonEscaped(const char* s) {
         }
     }
     return r;
+}
+
+// One 128-bit UUID from a service UUID list (little-endian on air, as the AD
+// carries it) against the usual big-endian hex form. The same compare
+// NimBLEUUID::equals() makes in detection.cpp.
+static bool uuid128Is(const uint8_t* le, const char* hex) {
+    uint8_t be[16];
+    int n = 0, hi = -1;
+    for (const char* p = hex; *p; p++) {
+        if (*p == '-') continue;
+        const char c = (char)tolower((unsigned char)*p);
+        const int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+        if (v < 0 || n >= 16) return false;
+        if (hi < 0) hi = v;
+        else { be[n++] = (uint8_t)((hi << 4) | v); hi = -1; }
+    }
+    if (hi >= 0 || n != 16) return false;
+    for (int k = 0; k < 16; k++) if (le[15 - k] != be[k]) return false;
+    return true;
 }
 
 extern "C" {
@@ -365,6 +388,182 @@ const char* sqw_ios_detect_info(const char* type, const char* vendor, const char
     out += jsonEscaped(card.tip);
     out += "\",\"explain\":\"";
     out += jsonEscaped(explain);
+    out += "\"}";
+    return out.c_str();
+}
+
+// The Signals tab's label for a live advert: what the firmware's BLE matcher
+// would call it. The matching order and the vendor label chain mirror the BLE
+// scan callback in src/detection.cpp step for step, using the same signature
+// tables and helper predicates, so the label here and the Log tab row written
+// by the engine agree. The steps: manufacturer ID (plus the Apple checks for
+// AirTag, iBeacon and a HomePod's Siri block), the raw-advert AirTag patterns,
+// Remote ID, Axon's BWCDEVICE tag, Google Find Hub, a known 16-bit service
+// data UUID, the service UUID lists (16-bit through kUuidTable, 128-bit for
+// the five named services), then the advertised name. The MAC OUI table is not
+// used: iOS gives no real Bluetooth address, only a per-app pseudonym.
+const char* sqw_ios_classify_ble(const uint8_t* payload, int len) {
+    DetectionType type = DetectionType::UNKNOWN;
+    const char* label = nullptr;
+    bool matchedByName = false;
+    char name[20] = {0};
+    std::string hint, cat;
+    if (payload && len > 0) {
+        const size_t n = (size_t)(len > 255 ? 255 : len);
+        AdFields::copyName(payload, n, name, sizeof name);
+
+        // 1. Manufacturer data: the company ID, then Apple's own checks.
+        const uint8_t* mfg = nullptr;
+        const size_t mfgLen = AdFields::find(payload, n, 0xFF, 0, &mfg);
+        if (mfgLen >= 2) {
+            const uint16_t mfgId = (uint16_t)(mfg[0] | ((uint16_t)mfg[1] << 8));
+            type = lookupMfgId(mfgId);
+            label = mfgIdName(mfgId);
+            if (type == DetectionType::AIRTAG && !isAirTagPayload(payload, (uint8_t)n)) {
+                type = DetectionType::UNKNOWN;
+                label = nullptr;
+                if (isIBeacon(mfg, (uint8_t)mfgLen)) {
+                    type = DetectionType::IBEACON;
+                } else if (isHomePodSiri(mfg, (uint8_t)mfgLen)) {
+                    type = DetectionType::LISTENER;
+                    label = "HomePod";
+                }
+            }
+        }
+        // 2. Raw-advert checks, in the firmware's order. The random-static
+        // address rule for AirTags is skipped: AdPayload.pseudoAddress()
+        // forces those two bits, so it always passes on iOS.
+        if (type == DetectionType::UNKNOWN && isAirTagPayload(payload, (uint8_t)n))
+            type = DetectionType::AIRTAG;
+        if (type == DetectionType::UNKNOWN && RemoteId::present(payload, (uint8_t)n)) {
+            type = DetectionType::DRONE;
+            label = uuidName(0xFFFA);
+        }
+        if (type == DetectionType::UNKNOWN && isAxonBwcPayload(payload, (uint8_t)n)) {
+            type = DetectionType::AXON;
+            label = "Axon-BWC";
+        }
+        if (type == DetectionType::UNKNOWN && isFmdnPayload(payload, (uint8_t)n)) {
+            type = DetectionType::GOOGLE_TAG;
+            label = "FindHub";
+        }
+        // 3. A known 16-bit UUID carried as service data.
+        if (type == DetectionType::UNKNOWN) {
+            const uint16_t u = serviceDataUuid(payload, (uint8_t)n);
+            if (u) { type = lookupUuid(u); label = uuidName(u); }
+        }
+        // 4. Service UUID lists: 16-bit (AD 0x02/0x03) through kUuidTable,
+        // 128-bit (AD 0x06/0x07) for the five named services.
+        if (type == DetectionType::UNKNOWN) {
+            for (size_t i = 0; i + 1 < n; ) {
+                const uint8_t l = payload[i];
+                if (!l || i + 1 + l > n) break;
+                const uint8_t t = payload[i + 1];
+                const uint8_t* d = payload + i + 2;
+                const size_t dn = (size_t)l - 1;
+                if (t == 0x02 || t == 0x03) {
+                    for (size_t j = 0; j + 1 < dn; j += 2) {
+                        const uint16_t k = (uint16_t)(d[j] | ((uint16_t)d[j + 1] << 8));
+                        if (k == 0xFEAA) continue;   // Eddystone; Find Hub is matched above
+                        if (lookupUuid(k) != DetectionType::UNKNOWN) {
+                            type = lookupUuid(k);
+                            label = uuidName(k);
+                            break;
+                        }
+                    }
+                    if (type != DetectionType::UNKNOWN) break;
+                } else if (t == 0x06 || t == 0x07) {
+                    for (size_t j = 0; j + 15 < dn; j += 16) {
+                        const uint8_t* u = d + j;
+                        if (uuid128Is(u, "e8ccbb38-9532-46a8-9fe5-1814df172e6f")) {
+                            type = DetectionType::FLOCK;
+                            break;
+                        }
+                        if (uuid128Is(u, "7905fff0-b5ce-4e99-a40f-4b1e122d00d0")) {
+                            type = DetectionType::META;
+                            label = "HeyCyan";
+                            break;
+                        }
+                        if (uuid128Is(u, "47686f73-7445-5350-4272-696467655376") ||
+                            uuid128Is(u, "0547686f-7374-4553-5042-726964675354")) {
+                            type = DetectionType::HACKER;
+                            label = "WardriveESP";
+                            break;
+                        }
+                        if (uuid128Is(u, "4fafc201-1fb5-459e-8fcc-c5c9c331914b") &&
+                            strcmp(name, "Biscuit") == 0) {
+                            type = DetectionType::HACKER;
+                            label = "Biscuit";
+                            break;
+                        }
+                    }
+                    if (type != DetectionType::UNKNOWN) break;
+                }
+                i += 1 + l;
+            }
+        }
+        // 5. The advertised name.
+        if (type == DetectionType::UNKNOWN && name[0]) {
+            type = lookupBtName(name);
+            label = nullptr;
+            matchedByName = (type != DetectionType::UNKNOWN);
+        }
+        // The shape hint: what the advert looks like when it names nothing
+        // (rawBleKindOf, the same guess the watch's raw scan shows).
+        const uint8_t kind = rawBleKindOf(payload, n);
+        if (kind != RAW_KIND_NONE) {
+            hint = rawBleKindLabel(kind);
+            cat = rawBleCatLabel(rawBleCatOf(kind, false));
+        }
+    }
+    const char* vendor = nullptr;
+    Confidence conf = Confidence::LOW_CONF;
+    const char* title = "";
+    if (type != DetectionType::UNKNOWN) {
+        // The vendor label chain from detection.cpp, so the device page found
+        // by titleFor() is the page the watch shows for the same match.
+        if (type == DetectionType::AIRTAG)                vendor = "Apple";
+        else if (type == DetectionType::DRONE)            vendor = "DroneID";
+        else if (type == DetectionType::META)             vendor = label ? label : "Meta";
+        else if (type == DetectionType::RAVEN)            vendor = "Raven";
+        else if (type == DetectionType::FLOCK)            vendor = "Flock-BLE";
+        else if (type == DetectionType::SAMSUNG_TAG)      vendor = "Samsung";
+        else if (type == DetectionType::GOOGLE_TAG)       vendor = label ? label : "Google";
+        else if (type == DetectionType::TILE)             vendor = "Tile";
+        else if (type == DetectionType::AXON)             vendor = label ? label : (strcasestr(name, "BodyWorn") ? "BodyWorn" : "Axon");
+        else if (type == DetectionType::IBEACON)          vendor = "iBeacon";
+        else if (type == DetectionType::HACKER) {
+            if (label && strcmp(label, "Flipper") != 0)              vendor = label;
+            else if (strncmp(name, "WardriveESP", 11) == 0 ||
+                     strncmp(name, "iosESP", 6) == 0)                vendor = "WardriveESP";
+            else                                                     vendor = "Flipper";
+        }
+        else if (type == DetectionType::LISTENER)         vendor = label ? label : "Sonos";
+        else if (type == DetectionType::SKIMMER && label) vendor = label;
+        else                                              vendor = "BLE";
+
+        conf = confidenceFor(type);
+        if (type == DetectionType::HACKER)
+            conf = matchedByName ? Confidence::MED_CONF : Confidence::HIGH_CONF;
+        if (type == DetectionType::LISTENER && label && strcmp(label, "HomePod") == 0)
+            conf = Confidence::HIGH_CONF;
+        if (type == DetectionType::FLOCK && matchedByName && isBareSerialName(name))
+            conf = Confidence::LOW_CONF;
+        title = DetectionInfo::titleFor(type, vendor, name);
+    }
+    static std::string out;
+    out = "{\"type\":\"";
+    out += type != DetectionType::UNKNOWN ? detectionTypeName(type) : "";
+    out += "\",\"title\":\"";
+    out += jsonEscaped(title);
+    out += "\",\"vendor\":\"";
+    out += jsonEscaped(vendor ? vendor : "");
+    out += "\",\"conf\":\"";
+    out += type != DetectionType::UNKNOWN ? confidenceLabel(conf) : "";
+    out += "\",\"hint\":\"";
+    out += jsonEscaped(hint.c_str());
+    out += "\",\"cat\":\"";
+    out += jsonEscaped(cat.c_str());
     out += "\"}";
     return out.c_str();
 }

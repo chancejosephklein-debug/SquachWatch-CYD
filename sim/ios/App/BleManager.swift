@@ -3,6 +3,24 @@ import CoreBluetooth
 import Combine
 import UIKit
 
+// What the firmware's BLE signature tables call this advert: the same match a
+// Log tab row gets (type code, device page heading, vendor label and grade).
+struct BleMatch: Equatable {
+    let type: String    // "FLOCK", "AXON", "META", "SKIMMER", "AIRTAG", ...
+    var title: String   // device page heading: "FLOCK BLE", "RAY-BAN META", "HC-05 MODULE", ...
+    var vendor: String  // vendor label the log row carries: "Flock-BLE", "RayBanMeta", "Axon-BWC", ...
+    var conf: String    // "HIGH CONF", "MED CONF" or "LOW CONF"
+}
+
+// One advert's reading from sqw_ios_classify_ble(): the match (if any), the
+// raw-scan shape hint ("(iPhone?)", "(audio?)"...) and its kind category
+// ("PHONES", "AUDIO", "TVS"...).
+struct BleAdvertInfo: Equatable {
+    var match: BleMatch?
+    var hint: String
+    var kindCategory: String
+}
+
 // A device heard in the scan, kept in a small table so the Signals tab can
 // show what is nearby under a readable name and a category.
 struct BleDevice: Identifiable, Equatable {
@@ -17,13 +35,44 @@ struct BleDevice: Identifiable, Equatable {
     // One RSSI sample per publish tick (0.4 s) while the device is heard,
     // newest last, at most 30 samples (about 12 seconds). For the detail card.
     var signalHistory: [Int]
+    // Set when the advert matched the firmware's device tables (FLOCK, AXON,
+    // META, SKIMMER...); nil for everything else. The category is then the
+    // match's type.
+    var match: BleMatch?
+    // Raw-scan shape hint from the advert ("(iPhone?)", "(Android?)", ...).
+    var hint: String
+
+    // Kind, shape hint when there is one, and the private address. A matched
+    // device shows its type label on its own line instead, so the hint is
+    // left out there.
+    var categoryLine: String {
+        let h = (match == nil && !hint.isEmpty && hint != "(unnamed)") ? " \(hint)" : ""
+        return "\(category.rawValue)\(h) · \(id)"
+    }
 }
 
-// What a thing probably is, from its advertised name and advert. The same idea
-// as the watch's BY KIND list: the name is the best clue an iPhone gets,
-// because iOS hides the real Bluetooth address and most maker data.
+// What a thing is. The first group is what the firmware's own signature tables
+// matched on the advert (the same labels the Log tab shows). The second group
+// is the kind read from the device name or the shape of the advert (the
+// watch's rawBleKindOf): an unnamed iPhone sends Apple's Nearby Info frame, so
+// its hint is "(iPhone?)" and it lands under Phones.
 enum DeviceCategory: String, CaseIterable, Identifiable {
-    case trackers = "Trackers"
+    case flock = "FLOCK"
+    case axon = "AXON"
+    case meta = "META"
+    case skimmer = "SKIMMER"
+    case raven = "RAVEN"
+    case alpr = "ALPR"
+    case drone = "DRONE"
+    case camera = "CAMERA"
+    case ring = "RING"
+    case hacker = "HACKER"
+    case listener = "LISTENER"
+    case ibeacon = "IBEACON"
+    case airtag = "AIRTAG"
+    case samsungTag = "SAMSUNG"
+    case googleTag = "GOOGLE"
+    case tile = "TILE"
     case phones = "Phones"
     case audio = "Audio"
     case tv = "TV"
@@ -34,13 +83,50 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
     case toys = "Toys"
     case home = "Home"
     case cars = "Cars"
+    case trackers = "Trackers"
     case other = "Other"
 
     var id: String { rawValue }
 
+    // The vendor label a matched device shows beside its type code when the
+    // device page heading adds nothing, or nil for the kinds.
+    init?(typeCode: String) {
+        switch typeCode {
+        case "FLOCK": self = .flock
+        case "AXON": self = .axon
+        case "META": self = .meta
+        case "SKIMMER": self = .skimmer
+        case "RAVEN": self = .raven
+        case "ALPR": self = .alpr
+        case "DRONE": self = .drone
+        case "CAMERA": self = .camera
+        case "RING": self = .ring
+        case "HACKER": self = .hacker
+        case "LISTENER": self = .listener
+        case "IBEACON": self = .ibeacon
+        case "AIRTAG": self = .airtag
+        case "SAMSUNG_TAG": self = .samsungTag
+        case "GOOGLE_TAG": self = .googleTag
+        case "TILE": self = .tile
+        default: return nil
+        }
+    }
+
     var symbol: String {
         switch self {
-        case .trackers: return "tag.fill"
+        case .flock: return "camera.fill"
+        case .axon: return "video.fill"
+        case .meta: return "eyeglasses"
+        case .skimmer: return "creditcard.fill"
+        case .raven: return "waveform"
+        case .alpr: return "camera.viewfinder"
+        case .drone: return "airplane"
+        case .camera: return "camera.fill"
+        case .ring: return "bell.fill"
+        case .hacker: return "wrench.and.screwdriver.fill"
+        case .listener: return "speaker.wave.2.fill"
+        case .ibeacon: return "dot.radiowaves.left.and.right"
+        case .airtag, .samsungTag, .googleTag, .tile, .trackers: return "tag.fill"
         case .phones: return "iphone"
         case .audio: return "headphones"
         case .tv: return "tv"
@@ -72,21 +158,70 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
         (.phones, ["iphone", "galaxy", "pixel", "android", "phone", "oneplus", "xiaomi", "redmi", "motorola", "moto", "huawei", "oppo", "vivo", "samsung"]),
     ]
 
-    static func classify(_ name: String, hasAppleFindMy: Bool = false) -> DeviceCategory {
+    // Name first (whole words), then the advert-shape category from
+    // sqw_ios_classify_ble() when the name said nothing.
+    static func classify(_ name: String, kindCategory: String = "", hasAppleFindMy: Bool = false) -> DeviceCategory {
         if hasAppleFindMy { return .trackers }
         let tokens = name.lowercased()
             .split { !($0.isLetter || $0.isNumber) }
             .map(String.init)
-        guard !tokens.isEmpty else { return .other }
-        for (category, keys) in words {
-            for token in tokens {
-                let bare = token.trimmingCharacters(in: CharacterSet(charactersIn: "0123456789"))
-                if keys.contains(token) || (bare.count >= 3 && keys.contains(bare)) {
-                    return category
+        if !tokens.isEmpty {
+            for (category, keys) in words {
+                for token in tokens {
+                    let bare = token.trimmingCharacters(in: CharacterSet(charactersIn: "0123456789"))
+                    if keys.contains(token) || (bare.count >= 3 && keys.contains(bare)) {
+                        return category
+                    }
                 }
             }
         }
-        return .other
+        switch kindCategory {
+        case "PHONES": return .phones
+        case "AUDIO": return .audio
+        case "TVS": return .tv
+        case "MICS": return .mic
+        case "BEDS": return .bed
+        case "WEARABLE": return .wearables
+        case "COMPUTERS": return .computers
+        case "TOYS": return .toys
+        case "HOME": return .home
+        case "CARS": return .cars
+        default: return .other
+        }
+    }
+}
+
+// Calls the firmware's BLE matcher through the C bridge. The JSON is small:
+// {"type","title","vendor","conf","hint","cat"}.
+enum BleClassifier {
+    static func classify(_ payload: [UInt8]) -> BleAdvertInfo {
+        let empty = BleAdvertInfo(match: nil, hint: "", kindCategory: "")
+        guard !payload.isEmpty else { return empty }
+        let raw = payload.withUnsafeBufferPointer { buf -> UnsafePointer<CChar>? in
+            guard let base = buf.baseAddress else { return nil }
+            return sqw_ios_classify_ble(base, Int32(buf.count))
+        }
+        guard let raw = raw else { return empty }
+        let json = String(cString: raw)
+        guard let data = json.data(using: .utf8),
+              let row = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return empty
+        }
+        let type = row["type"] as? String ?? ""
+        var match: BleMatch?
+        if !type.isEmpty {
+            match = BleMatch(
+                type: type,
+                title: row["title"] as? String ?? "",
+                vendor: row["vendor"] as? String ?? "",
+                conf: row["conf"] as? String ?? ""
+            )
+        }
+        return BleAdvertInfo(
+            match: match,
+            hint: row["hint"] as? String ?? "",
+            kindCategory: row["cat"] as? String ?? ""
+        )
     }
 }
 
@@ -101,7 +236,8 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // True when iOS turned Bluetooth off or denied permission, so the screen
     // can offer a Settings button.
     @Published private(set) var needsSettings = false
-    // Devices heard in the last 45 seconds, strongest first.
+    // Devices heard in the last 45 seconds. Typed devices (FLOCK, AXON, META,
+    // ...) first, then the rest; each group keeps its row order.
     @Published private(set) var devices: [BleDevice] = []
     // The device the user asked to track. The iPhone vibrates when it hears
     // this device close (trackPulseRssi or stronger), at most every 2 s.
@@ -126,6 +262,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // Row order of the visible list, so rows stay put between a device
     // arriving and leaving (see publishAdvertCount).
     private var orderedIds: [String] = []
+    // Latest advert reading per device, kept with the advert bytes it came
+    // from so the firmware matcher runs again only when the advert changes.
+    private var advertCache: [String: (payload: [UInt8], info: BleAdvertInfo)] = [:]
 
     override init() {
         super.init()
@@ -171,6 +310,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             live[id] = device
         }
         deviceTable = live
+        advertCache = advertCache.filter { live[$0.key] != nil }
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
         var byId: [String: BleDevice] = [:]
         for device in sorted { byId[device.id] = device }
@@ -184,6 +324,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         for device in sorted where !known.contains(device.id) {
             next.append(device.id)
         }
+        // Typed devices sit at the top of the list, so a catch is in view at
+        // once while driving; each group keeps its order.
+        next = next.filter { byId[$0]?.match != nil } + next.filter { byId[$0]?.match == nil }
         orderedIds = next
         let visible = next.compactMap { byId[$0] }
         if visible != devices {
@@ -281,17 +424,17 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
     }
 
-    // Leaving the foreground stops scanning; returning restarts it only if the
-    // user did not pause it with the button.
-    func handleScenePhase(active: Bool) {
+    // Entering the background stops scanning (iOS does not let an app scan
+    // freely there); returning to the foreground restarts it unless the user
+    // paused it with the button. The short inactive state in between -- the
+    // app switcher, Control Center, a system alert -- keeps the scan running.
+    func handleScenePhase(active: Bool, background: Bool) {
         guard poweredOn else { return }
-        if active {
-            if !pausedByUser {
-                startScan()
-            }
-        } else {
+        if background {
             central.stopScan()
             scanning = false
+        } else if active, !pausedByUser {
+            startScan()
         }
     }
 
@@ -325,14 +468,34 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         let now = Date()
         var device = deviceTable[id] ?? BleDevice(
             id: id, name: name, category: .other, rssi: rssi, seen: now, adverts: 0,
-            firstSeen: now, bestRssi: rssi, signalHistory: [rssi]
+            firstSeen: now, bestRssi: rssi, signalHistory: [rssi], match: nil, hint: ""
         )
         if !name.isEmpty { device.name = name }
         device.rssi = rssi
         device.seen = now
         device.adverts += 1
         device.bestRssi = max(device.bestRssi, rssi)
-        device.category = DeviceCategory.classify(device.name, hasAppleFindMy: findMy)
+
+        // Ask the firmware's signature tables what this advert is. Re-run only
+        // when the advert bytes change (the scan response adds a name, etc.).
+        let info: BleAdvertInfo
+        if let cached = advertCache[id], cached.payload == payload {
+            info = cached.info
+        } else {
+            info = BleClassifier.classify(payload)
+            advertCache[id] = (payload, info)
+        }
+        if let match = info.match { device.match = match }
+        device.hint = info.hint
+        if let match = device.match, let cat = DeviceCategory(typeCode: match.type) {
+            device.category = cat
+        } else {
+            device.category = DeviceCategory.classify(
+                device.name,
+                kindCategory: info.kindCategory,
+                hasAppleFindMy: findMy
+            )
+        }
         deviceTable[id] = device
 
         // Track: vibrate when the chosen device is heard close, at most once

@@ -1,13 +1,96 @@
 import SwiftUI
 
-// Detail card for one nearby Bluetooth device: live and best signal, first
-// seen, a short signal history, and Track (the iPhone vibrates when the
-// device is heard close).
+// Detail card for one nearby Bluetooth device: what the firmware's tables
+// matched (FLOCK, AXON, META, ... with its device page), live and best
+// signal, first seen, a short signal history, and Track (the iPhone vibrates
+// when the device is heard close).
 struct DeviceDetailView: View {
     let device: BleDevice
     let tracked: Bool
     let onTrack: () -> Void
     let onClose: () -> Void
+    // The firmware's device page for this match, looked up once when the card
+    // is built (the sheet rebuilds it as the device updates).
+    private let info: DetectionInfoText?
+
+    init(device: BleDevice, tracked: Bool, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.device = device
+        self.tracked = tracked
+        self.onTrack = onTrack
+        self.onClose = onClose
+        if let match = device.match {
+            self.info = DetectionInfoText.load(type: match.type, vendor: match.vendor, name: device.name)
+        } else {
+            self.info = nil
+        }
+    }
+
+    // What the firmware's tables say this device is: the type code, the
+    // device page heading, the confidence grade and vendor label the Log row
+    // would carry, then the same page text the Log detail card shows.
+    private func matchPanel(_ match: BleMatch) -> some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(match.type)
+                        .font(.footnote.weight(.heavy))
+                        .foregroundColor(Color(red: 0.04, green: 0.09, blue: 0.08))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.mint, in: Capsule())
+                    Text(match.title.isEmpty ? match.type : match.title)
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(matchMeta(match))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.mint)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let info = info, !info.explain.isEmpty {
+                    Text(info.explain)
+                        .font(.footnote)
+                        .foregroundColor(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(Metrics.rowPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let info = info, !info.why.isEmpty {
+                RowDivider()
+                matchRow("Why it flagged", info.why)
+            }
+            if let info = info, !info.tip.isEmpty {
+                RowDivider()
+                matchRow("What to do", info.tip)
+            }
+        }
+    }
+
+    private func matchMeta(_ match: BleMatch) -> String {
+        var parts: [String] = []
+        if !match.conf.isEmpty { parts.append(match.conf) }
+        if !match.vendor.isEmpty { parts.append("Vendor label \(match.vendor)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func matchRow(_ label: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Theme.textTertiary)
+                .textCase(.uppercase)
+                .tracking(0.5)
+            Text(text)
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     private var proximityText: String {
         if device.rssi >= -55 { return "Very close" }
@@ -37,11 +120,15 @@ struct DeviceDetailView: View {
                             .font(.title3.weight(.bold))
                             .foregroundColor(.white)
                             .lineLimit(2)
-                        Text("\(device.category.rawValue) · \(device.id)")
+                        Text(device.categoryLine)
                             .font(.caption.monospaced())
                             .foregroundColor(Theme.textSecondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let match = device.match {
+                        matchPanel(match)
+                    }
 
                     Panel {
                         HStack(alignment: .center, spacing: 12) {

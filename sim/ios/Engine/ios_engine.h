@@ -70,6 +70,24 @@ void sqw_ios_show_clear(void);       // bring the firmware back to CLEAR now
 // null; an unknown type code falls back to UNKNOWN.
 const char* sqw_ios_detect_info(const char* type, const char* vendor, const char* name);
 
+// ---- BLE scan labels: what the firmware's BLE matcher calls one advert ------
+// payload is the advertisement's AD structures (the same bytes sqw_ios_feed_ble
+// takes). Runs the firmware's own signature tables through the matching order
+// of the BLE scan callback in src/detection.cpp (manufacturer ID, AirTag raw
+// patterns, Remote ID, Axon's BWCDEVICE tag, Find Hub, service data UUID,
+// service UUID lists, name) and the vendor label chain that follows it. iOS
+// hides the real Bluetooth address, so the MAC OUI table is not used.
+// Returns JSON:
+//   {"type":"FLOCK","title":"FLOCK BLE","vendor":"Flock-BLE",
+//    "conf":"HIGH CONF","hint":"(iPhone?)","cat":"PHONES"}
+// type, title, vendor and conf are empty when nothing matched (title is the
+// device page heading: FLOCK BLE, FLOCK POWER, RAY-BAN META, HC-05 MODULE...).
+// hint and cat are the raw-scan guess from the advert's shape (rawBleKindOf):
+// "(iPhone?)" / "(Android?)" / "(audio?)" ... and PHONES / AUDIO / TVS / MICS /
+// BEDS / WEARABLE / COMPUTERS / TOYS / HOME / CARS / OTHER; both empty when the
+// advert gives no clue. Never null.
+const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
+
 // Called with each piece of firmware Serial output (text is NUL-terminated).
 // Pass NULL to remove the sink. The host test uses this to check log capture;
 // the iPhone app forwards lines to NSLog for live `pymobiledevice3 syslog`.
