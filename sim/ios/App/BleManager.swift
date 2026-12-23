@@ -167,19 +167,22 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
         deviceTable = live
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
-        // Sort by signal only when a device comes or goes. Between those
-        // moments the row order stays fixed, so rows do not jump under a
-        // finger while the list is read or tapped; RSSI values still update.
-        if Set(sorted.map { $0.id }) != Set(orderedIds) {
-            orderedIds = sorted.map { $0.id }
-            devices = sorted
-        } else {
-            var byId: [String: BleDevice] = [:]
-            for device in sorted { byId[device.id] = device }
-            let next = orderedIds.compactMap { byId[$0] }
-            if next != devices {
-                devices = next
-            }
+        var byId: [String: BleDevice] = [:]
+        for device in sorted { byId[device.id] = device }
+        // Rows keep their place while a device stays in range, so rows do not
+        // jump under a finger while the list is read or tapped. Devices that
+        // leave drop out; new ones join at the end (strongest first among
+        // themselves). The first fill after the list was empty is sorted by
+        // signal. RSSI values and the graph still update every tick.
+        let known = Set(orderedIds)
+        var next = orderedIds.filter { byId[$0] != nil }
+        for device in sorted where !known.contains(device.id) {
+            next.append(device.id)
+        }
+        orderedIds = next
+        let visible = next.compactMap { byId[$0] }
+        if visible != devices {
+            devices = visible
         }
     }
 

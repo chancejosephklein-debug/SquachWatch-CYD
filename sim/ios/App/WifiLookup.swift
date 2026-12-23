@@ -196,10 +196,10 @@ final class WifiLookupManager: ObservableObject {
                 // A database error is the reason the list is empty, so say it
                 // in the status line itself, not only under a list that is
                 // not there.
-                if !result.notes.isEmpty {
-                    self.statusText = result.notes.joined(separator: " ")
-                } else if result.reachable == 0 {
+                if result.reachable == 0 {
                     self.statusText = "No database could be reached. Check the internet connection and try again."
+                } else if !result.notes.isEmpty {
+                    self.statusText = result.notes.joined(separator: " ")
                 } else {
                     self.statusText = "No networks recorded within \(whereText) in the public databases."
                 }
