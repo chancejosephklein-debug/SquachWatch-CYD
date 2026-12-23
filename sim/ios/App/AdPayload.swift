@@ -10,7 +10,10 @@ import CoreBluetooth
 // a per-app UUID is turned into six pseudo-address bytes. Dedupe and logs work
 // with that stable pseudonym; signatures that require a real MAC OUI cannot.
 enum AdPayload {
-    static func build(from data: [String: Any]) -> [UInt8] {
+    // fallbackName is CoreBluetooth's cached peripheral name, used when the
+    // advertisement carries no local name of its own, so the watch can show
+    // what the device is called.
+    static func build(from data: [String: Any], fallbackName: String = "") -> [UInt8] {
         var out: [UInt8] = []
         let connectable = (data[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? false
         append(0x01, connectable ? [0x06] : [0x04], to: &out)
@@ -32,6 +35,8 @@ enum AdPayload {
 
         if let name = data[CBAdvertisementDataLocalNameKey] as? String {
             append(0x09, Array(name.utf8), to: &out)
+        } else if !fallbackName.isEmpty {
+            append(0x09, Array(fallbackName.utf8), to: &out)
         }
 
         if let tx = data[CBAdvertisementDataTxPowerLevelKey] as? NSNumber {

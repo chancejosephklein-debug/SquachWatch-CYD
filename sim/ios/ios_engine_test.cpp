@@ -191,6 +191,56 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "CSV is missing the BLE or demo AIRTAG row: %.500s\n", all.c_str());
         return 1;
     }
+    // ---- Look: characters, outfits, seasonal switch ----
+    const char* chars = sqw_ios_chars();
+    const char* outfits = sqw_ios_outfits();
+    if (!chars || !outfits || !contains(chars, "[\"YETI\",") ||
+        !contains(outfits, "[\"TUXEDO\",") || !contains(outfits, "[\"SANTA\",")) {
+        std::fprintf(stderr, "bad look lists: %.120s / %.200s\n",
+                     chars ? chars : "(null)", outfits ? outfits : "(null)");
+        return 1;
+    }
+    if (sqw_ios_set_char(-1) || sqw_ios_set_char(99) || sqw_ios_set_outfit(-1) || sqw_ios_set_outfit(99)) {
+        std::fprintf(stderr, "out-of-range look index was accepted\n");
+        return 1;
+    }
+    if (!sqw_ios_set_char(5) || !sqw_ios_set_outfit(22)) {
+        std::fprintf(stderr, "valid look pick was rejected\n");
+        return 1;
+    }
+    for (int i = 0; i < 4; i++) sqw_ios_tick();
+    // The lists now report the picks.
+    chars = sqw_ios_chars();
+    outfits = sqw_ios_outfits();
+    if (!contains(chars, "[\"FOX\",1]") || !contains(outfits, "[\"TUXEDO\",1]")) {
+        std::fprintf(stderr, "look pick not reported: %.120s / %.200s\n", chars, outfits);
+        return 1;
+    }
+    // The CLEAR frame changes when the character or outfit changes, the same
+    // way it does when he simply idles: compare the buffer across two draws
+    // with no ticks in between (one tick = one drawn frame at most).
+    uint8_t beforeFrame[320 * 240 * 4];
+    sqw_ios_tick();
+    memcpy(beforeFrame, sqw_ios_rgba(), sizeof beforeFrame);
+    if (!sqw_ios_set_outfit(0)) return 1;
+    sqw_ios_tick();
+    if (memcmp(beforeFrame, sqw_ios_rgba(), sizeof beforeFrame) == 0) {
+        std::fprintf(stderr, "changing the outfit did not change the frame\n");
+        return 1;
+    }
+    if (!sqw_ios_set_char(0) || !sqw_ios_set_outfit(22)) return 1;
+    // Seasonal overlay: off, then on again; both accepted.
+    if (!sqw_ios_set_seasonal(0) || !sqw_ios_set_seasonal(1)) {
+        std::fprintf(stderr, "seasonal switch failed\n");
+        return 1;
+    }
+    // Back to CLEAR from wherever the firmware is (it may be CLEAR already).
+    sqw_ios_show_clear();
+    for (int i = 0; i < 3; i++) sqw_ios_tick();
+    if (std::string(sqw_ios_state()) != "CLEAR" && std::string(sqw_ios_state()) != "ALERT") {
+        std::fprintf(stderr, "show_clear left state %s\n", sqw_ios_state());
+        return 1;
+    }
     std::printf("IOS_ENGINE_OK state=%s log_dir=%s csv_bytes=%zu fw_log_bytes=%zu\n",
                 sqw_ios_state(), sqw_ios_log_dir(), all.size(), g_logText.size());
     return 0;

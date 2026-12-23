@@ -42,12 +42,16 @@ static uint8_t g_lastBleCount = 0;
 static bool    g_reportedDone = false;
 
 static void feedReset();   // the SCAN.LOG window's clock and arrivals, further down
+static void uiRawScanCatReset();
 
 void uiRawScanInit(TFT_eSPI& t, bool isBle) {
     g_scroll = 0;
     g_lastBleCount = 0;
     g_reportedDone = false;
     feedReset();
+    // A fresh scan starts on ALL: the kind picked for the last one may not
+    // be in this room.
+    uiRawScanCatReset();
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
     Squachy::scanReaction(Squachy::ScanMoment::STARTED);
 }
@@ -462,6 +466,106 @@ static void drawFeed(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool
 
 // True while a finished scan still shows the feed: the WiFi names typing in,
 // then the SCAN COMPLETE card.
+// ---- BY KIND: the side panel is a filter ------------------------------------
+// RESULTS.LOG's side panel lists what kinds were heard. Every row is a tap
+// target: pick one and the list shows only that kind; pick it again, or ALL,
+// and the whole scan is back. More kinds than fit on one page go over MORE.
+static int8_t  g_cat     = -1;    // picked RawBleCat, -1 = all
+static uint8_t g_catPage = 0;
+static bool    g_listIsBle = false;
+static const int VIS_CAP = 32;       // the engine's raw BLE cap (DetectionEngine::RAW_BLE_CAP)
+static uint8_t g_vis[VIS_CAP];       // engine indexes the list shows, in order
+static uint8_t g_visCount = 0;
+
+static void uiRawScanCatReset() { g_cat = -1; g_catPage = 0; g_visCount = 0; }
+
+static uint8_t rawVisibleBle(const DetectionEngine& eng, uint8_t* out) {
+    const uint8_t n = eng.rawBleCount();
+    uint8_t m = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        const RawBleResult* r = eng.rawBleAt(i);
+        if (!r) continue;
+        if (g_cat >= 0 && rawBleCatOf(r->kind, feed::isTracker(eng, r->mac)) != (uint8_t)g_cat) continue;
+        if (out && m < VIS_CAP) out[m] = i;
+        m++;
+    }
+    return m;
+}
+
+struct CatRows {
+    int px, ix1, py, rowY[10], rowKind[10], rowCount;
+    uint8_t page, pages;
+};
+
+// The BY KIND rows for the current width and page. counts[] gets how many
+// devices each category holds. False when there is no room for the panel
+// (portrait) or the window is too short.
+static bool catRows(const DetectionEngine& eng, int w, int h, int listTop, int barY,
+                    CatRows& c, uint8_t counts[RAW_CAT_COUNT]) {
+    (void)h;
+    if (w - 8 < 290) return false;
+    c.ix1 = w - 7;
+    c.px  = c.ix1 - 84;
+    c.py  = listTop + 1;      // just under the results frame's header
+    const int base = barY - 8;
+    for (uint8_t k = 0; k < RAW_CAT_COUNT; k++) counts[k] = 0;
+    const uint8_t n = eng.rawBleCount();
+    for (uint8_t i = 0; i < n; i++) {
+        const RawBleResult* r = eng.rawBleAt(i);
+        if (r) counts[rawBleCatOf(r->kind, feed::isTracker(eng, r->mac))]++;
+    }
+    uint8_t cats[RAW_CAT_COUNT], nc = 0;
+    for (uint8_t k = 0; k < RAW_CAT_COUNT; k++) if (counts[k]) cats[nc++] = k;
+    const int maxRows = (base - (c.py + 11)) / 10;
+    if (maxRows < 2) return false;
+    const bool paged = (1 + (int)nc) > maxRows;
+    const int perPage = paged ? maxRows - 1 : maxRows;
+    if (perPage < 1) return false;
+    const int pages = paged ? ((int)nc + perPage - 1) / perPage : 1;
+    c.pages = (uint8_t)pages;
+    if (g_catPage >= c.pages) g_catPage = 0;
+    c.page = g_catPage;
+    int k = 0;
+    auto add = [&](int kind) {
+        c.rowKind[k] = kind;
+        c.rowY[k] = c.py + 11 + k * 10;
+        k++;
+    };
+    add(-1);                                       // ALL
+    for (int j = 0; j < perPage; j++) {
+        const int idx = (int)c.page * perPage + j;
+        if (idx >= (int)nc) break;
+        add((int)cats[idx]);
+    }
+    if (paged) add(-2);                            // MORE
+    c.rowCount = k;
+    return true;
+}
+
+bool uiRawScanCatTap(TFT_eSPI& t, int x, int y, int screenW, int screenH,
+                     const DetectionEngine& eng, bool isBle) {
+    if (!isBle || !eng.rawBleScanDone() || feed::holding) return false;
+    int bodyTop, bodyBottom, rowH;
+    rowLayout(t, screenW, screenH, bodyTop, bodyBottom, rowH);
+    const int barY = Theme::computeButtonBar(screenW, screenH).y;
+    CatRows c;
+    uint8_t counts[RAW_CAT_COUNT];
+    if (!catRows(eng, screenW, screenH, bodyTop, barY, c, counts)) return false;
+    if (x < c.px - 4 || x > c.ix1) return false;
+    int hit = -1;
+    for (int k = 0; k < c.rowCount; k++)
+        if (y >= c.rowY[k] - 1 && y < c.rowY[k] + 9) { hit = k; break; }
+    if (hit < 0) return false;
+    const int kind = c.rowKind[hit];
+    if (kind == -2) {
+        g_catPage = (uint8_t)((c.page + 1) % c.pages);
+    } else {
+        const int8_t want = (kind < 0 || g_cat == kind) ? (int8_t)-1 : (int8_t)kind;
+        if (want != g_cat) { g_cat = want; g_scroll = 0; }
+    }
+    return true;
+}
+
 static bool feedHolding(uint32_t now, bool isBle, bool done, const DetectionEngine& eng) {
     // holding: the feed is on screen (listening, or the hold after), so the
     // list's rows are not there to tap or for the cursor to stop on.
@@ -493,7 +597,14 @@ int uiRawScanRowAt(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     // cursor's highlight should stop where the rows do (drawList's fx0..fx1).
     const int ww = screenW - 8, fx1 = ww >= 290 ? screenW - 96 : screenW - 7;
     if (x < 8 || x > fx1) return -1;
-    return g_scroll + (y - bodyTop) / rowH;
+    const int li = g_scroll + (y - bodyTop) / rowH;
+    // With a kind picked the list is a window onto the scan: hand back the
+    // engine's own index for the row under the finger.
+    if (g_listIsBle && g_cat >= 0) {
+        if (li < 0 || li >= (int)g_visCount) return -1;
+        return (int)g_vis[li];
+    }
+    return li;
 }
 
 // ---- The results: RESULTS.LOG ------------------------------------------------
@@ -537,8 +648,17 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
     const int barY = Theme::computeButtonBar(w, h).y;
     const int x0 = 4, y0 = listTop - 13, ww = w - 8, wh = (barY - 5) - y0;
     char b[40];
-    if (isBle) snprintf(b, sizeof b, "BLE  %u FOUND", (unsigned)count);
-    else       snprintf(b, sizeof b, "WIFI  %u NETS", (unsigned)count);
+    g_listIsBle = isBle;
+    g_visCount = 0;
+    uint8_t shown = count;
+    if (isBle) {
+        g_visCount = rawVisibleBle(eng, g_vis);
+        shown = g_visCount;
+        if (g_cat >= 0) snprintf(b, sizeof b, "BLE %u/%u %s", (unsigned)shown, (unsigned)count, rawBleCatLabel((uint8_t)g_cat));
+        else            snprintf(b, sizeof b, "BLE  %u FOUND", (unsigned)count);
+    } else {
+        snprintf(b, sizeof b, "WIFI  %u NETS", (unsigned)count);
+    }
     frame(t, x0, y0, ww, wh, "RESULTS.LOG", b);
 
     const int ix0 = x0 + 3, ix1 = x0 + ww - 3;
@@ -552,13 +672,13 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
 #if defined(SQW_IOS)
         // iOS has no API that lists nearby Wi-Fi networks (Apple TN3111), so
         // the iPhone app cannot feed access points to this screen. Say that
-        // plainly instead of telling the user to try again.
+        // plainly and point at the local network scan the app does have.
         if (!isBle) {
             t.setTextSize(2);
             txtC(t, "WIFI SCAN OFF", (fx0 + fx1) / 2, cy - 12, HOT);
             t.setTextSize(1);
-            txtC(t, "IPHONE BLOCKS NEARBY WIFI SCANS", (fx0 + fx1) / 2, cy + 8, TEXT);
-            txtC(t, "USE THE PC OR CYD BUILD FOR WIFI", (fx0 + fx1) / 2, cy + 20, LABEL);
+            txtC(t, "IPHONE HIDES NEARBY WIFI", (fx0 + fx1) / 2, cy + 8, TEXT);
+            txtC(t, "SIGNALS > WI-FI: LOCAL SCAN", (fx0 + fx1) / 2, cy + 20, LABEL);
         } else {
             t.setTextSize(2);
             txtC(t, "NOTHING HEARD", (fx0 + fx1) / 2, cy - 12, ON);
@@ -573,16 +693,26 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
 #endif
     }
 
-    // The rows.
+    // A pick with nothing in it yet (the list changed under the filter).
+    if (isBle && count > 0 && shown == 0) {
+        const int cy = listTop + (listBottom - listTop) / 2;
+        txtC(t, "NONE IN THIS KIND", (fx0 + fx1) / 2, cy - 12, ON);
+        txtC(t, "TAP ALL FOR THE WHOLE SCAN", (fx0 + fx1) / 2, cy + 4, LABEL);
+    }
+
+    // The rows. With a kind picked the list walks g_vis, so idx is the
+    // engine's index and li is the row on screen.
     const int bodyH = listBottom - listTop;
-    uiClampScroll(g_scroll, count, bodyH, rowH);
+    const int shownN = (int)shown;
+    uiClampScroll(g_scroll, shownN, bodyH, rowH);
     const int max = bodyH / rowH;
-    const bool scrolls = count > max;
+    const bool scrolls = shownN > max;
     const int rr = fx1 - (scrolls ? 6 : 2);           // the rows' right edge, clear of the scrollbar
-    for (int i = 0; i < max && g_scroll + i < count; i++) {
-        const int idx = g_scroll + i;
+    for (int i = 0; i < max && g_scroll + i < shownN; i++) {
+        const int li = g_scroll + i;
+        const int idx = (isBle && g_cat >= 0) ? (int)g_vis[li] : li;
         const int ry = listTop + i * rowH, l2 = ry + 10;
-        if (i + 1 < max && idx + 1 < count) t.drawFastHLine(fx0, ry + rowH - 2, rr - fx0, STRIP);
+        if (i + 1 < max && li + 1 < shownN) t.drawFastHLine(fx0, ry + rowH - 2, rr - fx0, STRIP);
         const uint8_t* ic; uint16_t icC; int rssi; const uint8_t* addr; bool tracker = false;
         char name[40], line2[28];
         char pv[40];
@@ -634,8 +764,8 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
     if (scrolls) {
         const int sx = fx1 - 3;
         t.fillRect(sx, listTop, 2, bodyH, STRIP);
-        const int th = bodyH * max / count < 6 ? 6 : bodyH * max / count;
-        const int ty = listTop + (bodyH - th) * g_scroll / (count - max);
+        const int th = bodyH * max / shownN < 6 ? 6 : bodyH * max / shownN;
+        const int ty = listTop + (bodyH - th) * g_scroll / (shownN - max);
         t.fillRect(sx, ty, 2, th, ON);
     }
 
@@ -645,34 +775,31 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
         t.drawFastVLine(px - 3, py - 1, base - py + 2, STRIP);
         int yy = py;
         if (isBle) {
-            unsigned phones = 0, audio = 0, apple = 0, named = 0, unknown = 0, trackers = 0;
-            int loud = 0; int8_t loudR = -128;
-            for (uint8_t i = 0; i < count; i++) {
-                const RawBleResult* r = eng.rawBleAt(i);
-                if (!r) continue;
-                if (r->rssi > loudR) { loudR = r->rssi; loud = i; }
-                if (isTracker(eng, r->mac)) { trackers++; continue; }
-                if (r->kind == RAW_KIND_AIRPODS) audio++;
-                else if (r->kind == RAW_KIND_IPHONE || r->kind == RAW_KIND_ANDROID || r->kind == RAW_KIND_SAMSUNG) phones++;
-                else if (r->kind == RAW_KIND_APPLE) apple++;
-                else if (r->name[0]) named++;
-                else unknown++;
-            }
-            txt(t, "BY KIND", px, yy, LABEL); yy += 11;
-            sumRow(t, px, ix1 - 2, yy, I_PH,  BLUE,  "PHONES",   phones,   TEXT); yy += 10;
-            sumRow(t, px, ix1 - 2, yy, I_AUD, ROSE,  "AUDIO",    audio,    TEXT); yy += 10;
-            sumRow(t, px, ix1 - 2, yy, I_APL, TEXT,  "APPLE",    apple,    TEXT); yy += 10;
-            sumRow(t, px, ix1 - 2, yy, I_BT,  ON,    "NAMED",    named,    TEXT); yy += 10;
-            sumRow(t, px, ix1 - 2, yy, I_UNK, LABEL, "UNKNOWN",  unknown,  TEXT); yy += 10;
-            sumRow(t, px, ix1 - 2, yy, I_TAG, HOT,   "TRACKERS", trackers, HOT);  yy += 13;
-            if (count && yy + 18 <= base) {
-                const RawBleResult* r = eng.rawBleAt((uint8_t)loud);
-                char pv[40], nm[24];
-                txt(t, "LOUDEST", px, yy, LABEL);
-                snprintf(b, sizeof b, "%d", r->rssi); txtR(t, b, ix1 - 2, yy, HOT);
-                snprintf(nm, sizeof nm, "%s", r->name[0] ? Privacy::name(r->name, pv, sizeof pv) : rawBleKindLabel(r->kind));
-                fit(t, nm, 82);
-                txt(t, nm, px, yy + 10, TEXT);
+            // BY KIND, as tap targets. A filled row with '>' is the picked
+            // one; ALL is at the top and MORE turns the page.
+            CatRows cr;
+            uint8_t counts[RAW_CAT_COUNT];
+            if (catRows(eng, w, h, listTop, barY, cr, counts)) {
+                txt(t, "BY KIND", cr.px, cr.py, LABEL);
+                for (int k = 0; k < cr.rowCount; k++) {
+                    const int ry = cr.rowY[k];
+                    const int kind = cr.rowKind[k];
+                    if (kind == -2) {
+                        char pg[20];
+                        snprintf(pg, sizeof pg, "MORE %u/%u", (unsigned)(cr.page + 1), (unsigned)cr.pages);
+                        txt(t, pg, cr.px, ry, ON);
+                        continue;
+                    }
+                    const bool sel = (kind < 0) ? (g_cat < 0) : (g_cat == kind);
+                    if (sel) t.fillRect(cr.px - 2, ry - 1, cr.ix1 - cr.px + 2, 10, STRIP);
+                    const char* nm = (kind < 0) ? "ALL" : rawBleCatLabel((uint8_t)kind);
+                    const unsigned cnt = (kind < 0) ? (unsigned)count : (unsigned)counts[kind];
+                    char lab[24];
+                    snprintf(lab, sizeof lab, "%s%s", sel ? ">" : " ", nm);
+                    txt(t, lab, cr.px, ry, sel ? ON : TEXT);
+                    snprintf(b, sizeof b, "%u", cnt);
+                    txtR(t, b, cr.ix1 - 2, ry, sel ? ON : (cnt ? TEXT : DIM));
+                }
             }
         } else {
             unsigned open = 0, g24 = 0, g5 = 0;
@@ -714,12 +841,12 @@ static void drawList(TFT_eSPI& t, const DetectionEngine& eng, bool isBle,
     }
 
     // The footer: how to pick one, and where the list is.
-    if (footer && count) {
+    if (footer && shownN) {
         const int fy = listBottom + 3;
         t.drawFastHLine(ix0, fy - 2, ix1 - ix0, STRIP);
         txt(t, "HOLD A ROW TO OPEN IT", fx0 + 2, fy + 1, LABEL);
-        const int last = g_scroll + max < count ? g_scroll + max : count;
-        snprintf(b, sizeof b, "%d-%d OF %u", g_scroll + 1, last, (unsigned)count);
+        const int last = g_scroll + max < shownN ? g_scroll + max : shownN;
+        snprintf(b, sizeof b, "%d-%d OF %u", g_scroll + 1, last, (unsigned)shownN);
         if (fx0 + 2 + t.textWidth("HOLD A ROW TO OPEN IT") + 8 + t.textWidth(b) < ix1 - 2) txtR(t, b, ix1 - 2, fy + 1, ON);
     }
 }

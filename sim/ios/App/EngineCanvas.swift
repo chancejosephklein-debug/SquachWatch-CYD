@@ -12,6 +12,9 @@ struct EngineCanvas: View {
     let maxWidth: CGFloat
     let maxHeight: CGFloat
     var fullBleed: Bool = false
+    // False for a preview that only watches: touches on it are ignored, so a
+    // stray finger on the Look tab cannot leave the watch on another screen.
+    var interactive: Bool = true
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var frame: EngineFrame?
@@ -67,7 +70,8 @@ struct EngineCanvas: View {
                 }
                 .onEnded { _ in
                     releaseTouch()
-                }
+                },
+            including: interactive ? .all : .none
         )
         .frame(maxWidth: .infinity)
         .accessibilityElement()

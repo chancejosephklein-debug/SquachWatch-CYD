@@ -27,6 +27,7 @@ targets:
       - path: App/EngineController.swift
       - path: App/BleManager.swift
       - path: App/LocationManager.swift
+      - path: App/LocalNetwork.swift
       - path: App/AdPayload.swift
       - path: App/Assets.xcassets
       - path: Engine/ios_engine.cpp

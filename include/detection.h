@@ -8,6 +8,7 @@
 #include "sd_log.h"
 #include "remote_id.h"
 #include "spam_watch.h"
+#include "ad_fields.h"   // the advert's own name, read in place
 #include <Preferences.h>
 #include <cstring>   // memcmp, for the inline isWatched()/isHunted() below
 
@@ -34,18 +35,151 @@ enum RawBleKind : uint8_t {
     RAW_KIND_AIRPODS,    // Apple proximity pairing (0x07)
     RAW_KIND_ANDROID,    // Google Nearby / Quick Share (service 0xFEF3)
     RAW_KIND_IPHONE,     // Apple Nearby Info / Handoff (0x10, 0x0C): an iPhone, or an iPad, Mac or Watch in use
+    // What the device calls itself. A name beats a maker guess, so every one
+    // of these sits above the five above: postRawBle() only ever raises kind.
+    RAW_KIND_AUDIO,      // speakers, headphones, soundbars
+    RAW_KIND_WEARABLE,   // watches, bands, rings
+    RAW_KIND_COMPUTER,   // laptops, desktops, keyboards, mice
+    RAW_KIND_TOY,        // drones, game pads, robots
+    RAW_KIND_HOME,       // lights, plugs, locks, sensors, appliances
+    RAW_KIND_CAR,
+    RAW_KIND_MIC,
+    RAW_KIND_TV,
+    RAW_KIND_BED,
+    RAW_KIND_PHONE,
+    RAW_KIND_COUNT
 };
 // In brackets, so Privacy Mode leaves it alone like "(unnamed)": it is ours, not theirs.
 inline const char* rawBleKindLabel(uint8_t k) {
     switch (k) {
-        case RAW_KIND_IPHONE:  return "(iPhone?)";
-        case RAW_KIND_ANDROID: return "(Android?)";
-        case RAW_KIND_AIRPODS: return "(AirPods?)";
-        case RAW_KIND_SAMSUNG: return "(Samsung?)";
-        case RAW_KIND_APPLE:   return "(Apple)";
-        default:               return "(unnamed)";
+        case RAW_KIND_IPHONE:   return "(iPhone?)";
+        case RAW_KIND_ANDROID:  return "(Android?)";
+        case RAW_KIND_AIRPODS:  return "(AirPods?)";
+        case RAW_KIND_SAMSUNG:  return "(Samsung?)";
+        case RAW_KIND_APPLE:    return "(Apple)";
+        case RAW_KIND_AUDIO:    return "(audio?)";
+        case RAW_KIND_WEARABLE: return "(wearable?)";
+        case RAW_KIND_COMPUTER: return "(computer?)";
+        case RAW_KIND_TOY:      return "(toy?)";
+        case RAW_KIND_HOME:     return "(home?)";
+        case RAW_KIND_CAR:      return "(car?)";
+        case RAW_KIND_MIC:      return "(mic?)";
+        case RAW_KIND_TV:       return "(TV?)";
+        case RAW_KIND_BED:      return "(bed?)";
+        case RAW_KIND_PHONE:    return "(phone?)";
+        default:                return "(unnamed)";
     }
 }
+
+// Where a raw-scan result belongs in RESULTS.LOG's BY KIND list. Trackers are
+// a category of their own whatever their kind says: the log knows them.
+enum RawBleCat : uint8_t {
+    RAW_CAT_PHONE = 0, RAW_CAT_AUDIO, RAW_CAT_TV, RAW_CAT_MIC, RAW_CAT_BED,
+    RAW_CAT_WEAR, RAW_CAT_COMPUTER, RAW_CAT_TOY, RAW_CAT_HOME, RAW_CAT_CAR,
+    RAW_CAT_TRACKER, RAW_CAT_OTHER, RAW_CAT_COUNT
+};
+inline uint8_t rawBleCatOf(uint8_t kind, bool tracker) {
+    if (tracker) return RAW_CAT_TRACKER;
+    switch (kind) {
+        case RAW_KIND_IPHONE: case RAW_KIND_PHONE: case RAW_KIND_ANDROID: return RAW_CAT_PHONE;
+        case RAW_KIND_AIRPODS: case RAW_KIND_AUDIO: return RAW_CAT_AUDIO;
+        case RAW_KIND_TV:       return RAW_CAT_TV;
+        case RAW_KIND_MIC:      return RAW_CAT_MIC;
+        case RAW_KIND_BED:      return RAW_CAT_BED;
+        case RAW_KIND_WEARABLE: return RAW_CAT_WEAR;
+        case RAW_KIND_COMPUTER: return RAW_CAT_COMPUTER;
+        case RAW_KIND_TOY:      return RAW_CAT_TOY;
+        case RAW_KIND_HOME:     return RAW_CAT_HOME;
+        case RAW_KIND_CAR:      return RAW_CAT_CAR;
+        default:                return RAW_CAT_OTHER;
+    }
+}
+inline const char* rawBleCatLabel(uint8_t c) {
+    switch (c) {
+        case RAW_CAT_PHONE:    return "PHONES";
+        case RAW_CAT_AUDIO:    return "AUDIO";
+        case RAW_CAT_TV:       return "TVS";
+        case RAW_CAT_MIC:      return "MICS";
+        case RAW_CAT_BED:      return "BEDS";
+        case RAW_CAT_WEAR:     return "WEARABLE";
+        case RAW_CAT_COMPUTER: return "COMPUTERS";
+        case RAW_CAT_TOY:      return "TOYS";
+        case RAW_CAT_HOME:     return "HOME";
+        case RAW_CAT_CAR:      return "CARS";
+        case RAW_CAT_TRACKER:  return "TRACKERS";
+        default:               return "OTHER";
+    }
+}
+
+namespace rawkind_detail {
+inline char lowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+inline bool alnum(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); }
+// Substring of an advert name, ASCII case-insensitive, on whole words only:
+// "mic" must not be found inside "dynamic". A digit straight after is a
+// model number, not a longer word: "Buds2" and "Watch6" still match.
+inline bool has(const char* s, size_t n, const char* kw) {
+    const size_t k = strlen(kw);
+    if (!k || k > n) return false;
+    for (size_t i = 0; i + k <= n; i++) {
+        size_t j = 0;
+        while (j < k && lowerAscii(s[i + j]) == lowerAscii(kw[j])) j++;
+        if (j != k) continue;
+        const char a = i ? s[i - 1] : ' ';
+        const char b = (i + k < n) ? s[i + k] : ' ';
+        if (!alnum(a) && (!alnum(b) || (b >= '0' && b <= '9'))) return true;
+    }
+    return false;
+}
+}  // namespace rawkind_detail
+
+// What an advertised name says the device is. Checked most specific first so
+// "Galaxy Buds" is audio, not a phone, and "Samsung Smart TV" is a TV.
+inline uint8_t rawBleKindFromName(const char* s, size_t n) {
+    using rawkind_detail::has;
+    if (!s || !n) return RAW_KIND_NONE;
+    static const char* const TV[] = { "tv", "bravia", "roku", "chromecast", "google tv", "android tv",
+        "fire tv", "firetv", "smart tv", "smarttv", "samsung tv", "lg tv", "webos", "vizio", "hisense",
+        "tcl", "aquos", "apple tv", "appletv", "smartcast" };
+    static const char* const MIC[] = { "mic", "microphone", "rode", "dji mic", "shure", "saramonic",
+        "hollyland", "lavalier", "wireless mic", "mic wireless", "audio recorder" };
+    static const char* const BED[] = { "bed", "sleep number", "sleepnumber", "sleepiq", "eight sleep",
+        "eightsleep", "mattress", "smart bed", "smartbed", "tempur" };
+    static const char* const AUDIO[] = { "airpods", "buds", "earbuds", "earbud", "headphone", "headphones",
+        "speaker", "soundbar", "jbl", "bose", "sonos", "beats", "soundcore", "homepod", "marshall",
+        "sennheiser", "audio", "headset", "bt speaker", "bluetooth speaker" };
+    static const char* const WEAR[] = { "watch", "band", "fitbit", "garmin", "oura", "whoop", "smartwatch",
+        "smart watch", "mi band", "fitness", "heart rate", "hearing aid" };
+    static const char* const COMP[] = { "laptop", "macbook", "pc", "computer", "chromebook", "thinkpad",
+        "ideapad", "surface", "keyboard", "mouse", "desktop", "imac", "ipad", "mac mini", "macmini",
+        "mac pro", "trackpad" };
+    static const char* const TOY[] = { "toy", "drone", "dji", "sphero", "lego", "furby", "robot", "gamepad",
+        "dualsense", "dualshock", "xbox", "joy-con", "joycon", "playstation", "ps5", "ps4", "controller",
+        "rc car", "rc car", "remote control" };
+    static const char* const CAR[] = { "car", "tesla", "bmw", "audi", "ford", "toyota", "honda", "hyundai",
+        "kia", "chevy", "nissan", "volvo", "polestar", "rivian", "lucid", "subaru", "mazda", "lexus",
+        "mercedes", "porsche", "vehicle", "obd", "vw" };
+    static const char* const HOME[] = { "light", "lamp", "bulb", "plug", "thermostat", "hue", "nest",
+        "ecobee", "lock", "roomba", "vacuum", "fan", "heater", "purifier", "sensor", "homekit", "home",
+        "matter", "fridge", "washer", "coffee", "ring" };
+    static const char* const PHONE[] = { "phone", "iphone", "galaxy", "pixel", "redmi", "xiaomi", "huawei",
+        "oneplus", "moto", "oppo", "vivo", "honor", "poco", "android", "smartphone" };
+    auto any = [&](const char* const* kws, size_t kn) {
+        for (size_t i = 0; i < kn; i++) if (has(s, n, kws[i])) return true;
+        return false;
+    };
+    if (any(TV, sizeof TV / sizeof TV[0]))     return RAW_KIND_TV;
+    if (any(MIC, sizeof MIC / sizeof MIC[0]))  return RAW_KIND_MIC;
+    if (any(BED, sizeof BED / sizeof BED[0]))  return RAW_KIND_BED;
+    if (any(AUDIO, sizeof AUDIO / sizeof AUDIO[0])) return RAW_KIND_AUDIO;
+    if (any(WEAR, sizeof WEAR / sizeof WEAR[0]))    return RAW_KIND_WEARABLE;
+    if (any(TOY, sizeof TOY / sizeof TOY[0]))       return RAW_KIND_TOY;
+    if (any(CAR, sizeof CAR / sizeof CAR[0]))       return RAW_KIND_CAR;
+    if (any(HOME, sizeof HOME / sizeof HOME[0]))    return RAW_KIND_HOME;
+    if (any(COMP, sizeof COMP / sizeof COMP[0]))    return RAW_KIND_COMPUTER;
+    if (any(PHONE, sizeof PHONE / sizeof PHONE[0])) return RAW_KIND_PHONE;
+    return RAW_KIND_NONE;
+}
+
 // The guess from an advert's raw bytes (length-type-data fields).
 inline uint8_t rawBleKindOf(const uint8_t* p, size_t n) {
     uint8_t k = RAW_KIND_NONE;
@@ -76,6 +210,11 @@ inline uint8_t rawBleKindOf(const uint8_t* p, size_t n) {
         }
         i += 1 + len;
     }
+    // A name is what the device says it is; a maker ID is only what it looks
+    // like. The name's kind sits above the five maker guesses, so raise().
+    const uint8_t* nm = nullptr;
+    const size_t nl = AdFields::name(p, n, &nm);
+    if (nl && nm) raise(rawBleKindFromName((const char*)nm, nl));
     return k;
 }
 
@@ -656,7 +795,7 @@ private:
     static const uint8_t  LOG_CAP       = 64;
     static const uint8_t  WIFI_Q_CAP    = 8;
     static const uint32_t STALE_MS      = 60000;
-    static const uint8_t  RAW_BLE_CAP   = 20;
+    static const uint8_t  RAW_BLE_CAP   = 32;
 
     // Raw (unfiltered) BLE scan results -- see startRawBleScan(). Not a
     // ring buffer like _log: entries are looked up by MAC and updated

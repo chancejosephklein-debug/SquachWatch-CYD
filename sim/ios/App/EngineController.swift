@@ -46,6 +46,9 @@ final class EngineController: NSObject, ObservableObject {
     @Published private(set) var stateText: String = "BOOT"
 
     let catalog: [DemoProfile]
+    // Look tab choices, in firmware index order.
+    let characters: [String]
+    let outfits: [String]
     let framePublisher = PassthroughSubject<EngineFrame, Never>()
     private(set) var currentFrame: EngineFrame?
     private let alertFeedback = UINotificationFeedbackGenerator()
@@ -75,6 +78,18 @@ final class EngineController: NSObject, ObservableObject {
         sqw_ios_set_paths(nvsPath, logsPath)
         sqw_ios_boot()
         self.catalog = EngineController.loadCatalog()
+        self.characters = EngineController.loadNames(sqw_ios_chars())
+        self.outfits = EngineController.loadNames(sqw_ios_outfits())
+
+        // Put the saved look on before the first frame is shown: YETI in his
+        // TUXEDO (index 22) unless the Look tab stored another pick.
+        let defaults = UserDefaults.standard
+        let savedChar = defaults.object(forKey: "lookChar") as? Int ?? 0
+        let savedOutfit = defaults.object(forKey: "lookOutfit") as? Int ?? 22
+        let savedSeasonal = defaults.object(forKey: "lookSeasonal") as? Bool ?? true
+        _ = sqw_ios_set_char(Int32(savedChar))
+        _ = sqw_ios_set_outfit(Int32(savedOutfit))
+        _ = sqw_ios_set_seasonal(savedSeasonal ? 1 : 0)
 
         super.init()
 
@@ -115,6 +130,23 @@ final class EngineController: NSObject, ObservableObject {
                   let type = row[1] as? String,
                   let label = row[2] as? String else { continue }
             out.append(DemoProfile(id: number.intValue, type: type, label: label))
+        }
+        return out
+    }
+
+    // [[name, selected], ...] from the look lists -> names in index order.
+    private static func loadNames(_ raw: UnsafePointer<CChar>?) -> [String] {
+        guard let raw = raw else { return [] }
+        let json = String(cString: raw)
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let rows = object as? [Any] else {
+            return []
+        }
+        var out: [String] = []
+        for case let row as [Any] in rows {
+            guard let name = row.first as? String else { continue }
+            out.append(name)
         }
         return out
     }
@@ -199,6 +231,29 @@ final class EngineController: NSObject, ObservableObject {
 
     func setLocation(lat: Double, lon: Double, accuracy: Double, epoch: Int64) {
         _ = sqw_ios_set_location(lat, lon, accuracy, epoch)
+    }
+
+    // ---- Look tab ----
+    func setCharacter(_ index: Int) {
+        _ = sqw_ios_set_char(Int32(index))
+        step()
+    }
+
+    func setOutfit(_ index: Int) {
+        _ = sqw_ios_set_outfit(Int32(index))
+        step()
+    }
+
+    func setSeasonal(_ on: Bool) {
+        _ = sqw_ios_set_seasonal(on ? 1 : 0)
+        step()
+    }
+
+    // Bring the firmware to CLEAR so the preview (and the Watch tab) shows
+    // the character rather than whatever screen was open.
+    func showClear() {
+        sqw_ios_show_clear()
+        step()
     }
 
     func feedBle(addr: [UInt8], rssi: Int, advType: Int, payload: [UInt8]) {

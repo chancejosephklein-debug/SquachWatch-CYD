@@ -12393,6 +12393,10 @@ void loop() {
                     } else if (tap == RawScanTap::SWITCH) {
                         lastTouch = now;
                         enterRawScan(!s_rawScanIsBle);
+                    } else if (tap == RawScanTap::NONE &&
+                               uiRawScanCatTap(*canvas, gestureStartX, gestureStartY, tft.width(), tft.height(),
+                                               engine, s_rawScanIsBle)) {
+                        lastTouch = now;      // a BY KIND pick: the list filters below
                     }
                 }
                 gestureActive = false;
@@ -14771,4 +14775,10 @@ void loop() {
 #endif
     }
     prevTouchValid = tp.valid;
+}
+
+// SquachWatch-iOS: the Look tab previews the character on the main screen, so
+// it needs a way back there from any other screen (the same trip BACK takes).
+extern "C" void sqw_ios_force_clear(void) {
+    if (state != AppState::CLEAR) enterClear();
 }

@@ -38,3 +38,10 @@ RawScanTap uiRawScanHitTest(int x, int y, int screenW, int screenH);
 // font metrics.
 int uiRawScanRowAt(TFT_eSPI& t, int x, int y, int screenW, int screenH);
 
+// A tap on the BY KIND side panel (BLE results only): picks that kind as a
+// filter, picks it again to clear it, ALL clears it, MORE turns the page.
+// Returns true when the tap was one of those rows, so the caller leaves the
+// rest of its tap handling alone.
+bool uiRawScanCatTap(TFT_eSPI& t, int x, int y, int screenW, int screenH,
+                     const DetectionEngine& eng, bool isBle);
+

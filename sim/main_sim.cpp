@@ -338,6 +338,9 @@ static void usage() {
         "  --gps             a fresh GPS fix: CLEAR's GPS label, DIAGNOSTICS' GPS lines,\n"
         "                    the ALERT card's place\n"
         "  --pet N           companion: 0 off, 1 VAPOR SHAGGY, 2 the yeti, 3 C1iPPY, 4 T0@$TY, 5 the ball, 6 MEATY\n"
+        "  --char N          the animal he is: 0 yeti (default), 1 bigfoot, 2 grizzly, 3 polar,\n"
+        "                    4 panda, 5 fox, 6 cat, 7 frog, 8 penguin, 9 owl, 10 koala,\n"
+        "                    11 raccoon, 12 robot, 13 alien, 14 moose\n"
         "  --peer N          draw a visiting SquachMesh peer in outfit N\n"
         "  --peername NAME   give that visitor a custom name\n"
         "  --crowd N         clear screen: N squad members in range, roaming with ours\n"
@@ -368,7 +371,7 @@ int main(int argc, char** argv) {
     std::string sizeArg;   // --size WxH: render at another panel size
     int confirmRow = -1;   // settings screen: put a confirm panel up
     int scrollBy = 0;      // settings screen: scroll down N rows first
-    int bg = -1, themeIdx = -1, frames = 90, sequence = 1, outfitIdx = -1, poseIdx = -1, petIdx = -1;
+    int bg = -1, themeIdx = -1, frames = 90, sequence = 1, outfitIdx = -1, poseIdx = -1, petIdx = -1, charIdx = -1;
     int skinIdx = -1, motionIdx = -1; bool plainDesk = false;
     // Background taps to inject during the warm-up, as frame:x:y. Every egg
     // (the lodge, the moon, the gold toaster, the starfield eye, the aquarium
@@ -428,6 +431,7 @@ int main(int argc, char** argv) {
         else if (a == "--motion" && i + 1 < argc) motionIdx = atoi(argv[++i]);
         else if (a == "--plain") plainDesk = true;
         else if (a == "--outfit" && i + 1 < argc) outfitIdx = atoi(argv[++i]);
+        else if (a == "--char" && i + 1 < argc) charIdx = atoi(argv[++i]);
         else if (a == "--pet" && i + 1 < argc) petIdx = atoi(argv[++i]);
         else if (a == "--pose" && i + 1 < argc) poseIdx = atoi(argv[++i]);
         else if (a == "--frames" && i + 1 < argc) frames = atoi(argv[++i]);
@@ -531,12 +535,16 @@ int main(int argc, char** argv) {
     // at index 0 (NONE), so N cycles lands on N.
     if (outfitIdx >= 0) {
         Squachy::unlockAllOutfits();
-        for (int k = 0; k < outfitIdx; k++) Squachy::cycleOutfit();
+        Squachy::setOutfit((uint8_t)outfitIdx);   // absolute: the stored pick from a previous run must not shift it
         // The master unlock lights the aura too. A render of an outfit is a
         // render of the outfit -- the gallery, the demo clips -- so put it
         // out unless SQUACHSIM_LEGEND asked for it.
         if (!getenv("SQUACHSIM_LEGEND") && Settings::auraShown()) Settings::toggleAura();
     }
+    // --char N picks the animal (0 YETI, 1 BIGFOOT, 2 GRIZZLY, 3 POLAR,
+    // 4 PANDA, 5 FOX, 6 CAT, 7 FROG, 8 PENGUIN, 9 OWL, 10 KOALA, 11 RACCOON,
+    // 12 ROBOT, 13 ALIEN, 14 MOOSE).
+    if (charIdx >= 0) Squachy::setCharacter((uint8_t)charIdx);
     // --pet N picks the companion: 0 off, 1 VAPOR SHAGGY, 2 the yeti. The
     // unlock comes with it, the same way --outfit unlocks what it selects.
     if (petIdx >= 0) {

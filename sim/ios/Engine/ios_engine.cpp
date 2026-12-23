@@ -12,6 +12,10 @@
 #include "sim_detections.h"
 #include "gnss.h"
 #include "pc_bridge.h"
+#include "squachy.h"
+#include "settings.h"
+
+extern "C" void sqw_ios_force_clear(void);   // main.cpp, SQW_IOS builds
 
 #include <cmath>
 #include <cstdio>
@@ -167,6 +171,9 @@ void sqw_ios_boot(void) {
     SimClock::virtualTime = true;
     TFT_eSPI::rotates = true;   // the corner rotate button swaps 320x240 <-> 240x320
     setup();
+    // The Look tab lets the player wear anything from the start, quietly (no
+    // unlock party on every launch).
+    Squachy::allowAllOutfits();
     booted = true;
     captureFrame();
 }
@@ -224,6 +231,64 @@ int sqw_ios_demo(const char* profile, int rssi) {
 
 const char* sqw_ios_catalog(void) {
     return simProfileCatalog();
+}
+
+// ---- Look ------------------------------------------------------------------
+const char* sqw_ios_chars(void) {
+    static std::string out;
+    out = "[";
+    const uint8_t n = Squachy::characterCount();
+    const uint8_t cur = Squachy::characterIndex();
+    for (uint8_t i = 0; i < n; i++) {
+        if (i) out += ",";
+        out += "[\"";
+        out += Squachy::characterNameAt(i);
+        out += "\",";
+        out += (i == cur) ? "1" : "0";
+        out += "]";
+    }
+    out += "]";
+    return out.c_str();
+}
+
+const char* sqw_ios_outfits(void) {
+    static std::string out;
+    out = "[";
+    const uint8_t n = Squachy::outfitCount();
+    const char* cur = Squachy::outfitName();
+    for (uint8_t i = 0; i < n; i++) {
+        const char* nm = Squachy::outfitNameAt(i);
+        if (i) out += ",";
+        out += "[\"";
+        out += nm;
+        out += "\",";
+        out += (strcmp(nm, cur) == 0) ? "1" : "0";
+        out += "]";
+    }
+    out += "]";
+    return out.c_str();
+}
+
+int sqw_ios_set_char(int idx) {
+    if (idx < 0 || idx >= (int)Squachy::characterCount()) return 0;
+    Squachy::setCharacter((uint8_t)idx);
+    return 1;
+}
+
+int sqw_ios_set_outfit(int idx) {
+    if (idx < 0 || idx >= (int)Squachy::outfitCount()) return 0;
+    Squachy::setOutfit((uint8_t)idx);
+    return 1;
+}
+
+int sqw_ios_set_seasonal(int on) {
+    Settings::setSeasonal(on != 0);
+    return 1;
+}
+
+void sqw_ios_show_clear(void) {
+    sqw_ios_force_clear();
+    captureFrame();
 }
 
 int sqw_ios_set_location(double lat_deg, double lon_deg, double accuracy_m,

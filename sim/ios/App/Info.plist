@@ -28,6 +28,23 @@
     <string>Squatcher uses Bluetooth to look for surveillance-device advertisements near you.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Squatcher uses your location to add coordinates to detection logs and alert cards.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Squatcher looks for devices that answer on your local network, to show what is nearby on the same Wi-Fi.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_googlecast._tcp</string>
+        <string>_airplay._tcp</string>
+        <string>_raop._tcp</string>
+        <string>_ipp._tcp</string>
+        <string>_printer._tcp</string>
+        <string>_hap._tcp</string>
+        <string>_matter._tcp</string>
+        <string>_smb._tcp</string>
+        <string>_ssh._tcp</string>
+        <string>_spotify-connect._tcp</string>
+        <string>_workstation._tcp</string>
+        <string>_http._tcp</string>
+    </array>
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>

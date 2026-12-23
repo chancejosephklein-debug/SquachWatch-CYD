@@ -194,11 +194,25 @@ namespace Squachy {
     void        cyclePrevOutfit();
     uint8_t     unlockedOutfitCount();
     uint8_t     outfitCount();
+    // Wear a specific outfit now, unlocked or not (the iPhone Look tab picks
+    // from the full list). Saved to prefs like cycleOutfit().
+    void        setOutfit(uint8_t idx);
+
+    // ---- characters: the animal he is (CHARS in squachy.cpp) ------------
+    // YETI is index 0 and the default on the iPhone app. Saved to prefs.
+    uint8_t     characterCount();
+    uint8_t     characterIndex();
+    const char* characterName();
+    const char* characterNameAt(uint8_t idx);
+    void        setCharacter(uint8_t idx);
+    void        cycleCharacter();
 
     // Hidden unlock-everything trigger: main.cpp watches for a button
     // sequence (9x CLR, 1x SCAN, 1x CLR) and calls this when it
     // completes. Persists immediately, same as any other cosmetic.
     void unlockAllOutfits();
+    // The same unlock with no party and no popups (the iPhone Look tab).
+    void allowAllOutfits();
     // Has it been done on this board? It opens the P key's dice scenes on
     // the boards with a keyboard (main.cpp).
     bool superUnlocked();

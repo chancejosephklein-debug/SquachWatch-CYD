@@ -1,16 +1,19 @@
 import SwiftUI
 import UIKit
 
-// Squatcher: a four-tab shell around the SquatchWatch-CYD firmware engine.
+// Squatcher: a five-tab shell around the SquatchWatch-CYD firmware engine.
 //   Watch   - live firmware display, full screen and an instrument readout
 //   Log     - detections from the firmware CSV log, newest first
+//   Look    - the character, his outfit and the holiday overlay
 //   Tester  - demo triggers that fake detections without a nearby device
-//   Signals - Bluetooth LE, Location and the iPhone Wi-Fi limit
-// The engine, BLE scanner, location manager and log reader live here, above
-// the tabs, so they keep running while the user moves between tabs.
+//   Signals - nearby BLE devices by category, location, and the local network
+// The engine, BLE scanner, location manager, local network manager and log
+// reader live here, above the tabs, so they keep running while the user moves
+// between tabs.
 enum AppTab: Hashable {
     case watch
     case log
+    case look
     case tester
     case signals
 }
@@ -26,6 +29,7 @@ struct ContentView: View {
     @StateObject private var engine: EngineController
     @StateObject private var ble: BleManager
     @StateObject private var location: LocationManager
+    @StateObject private var localNet: LocalNetworkManager
     @StateObject private var log: DetectionLogStore
     // Demo profiles in catalog order, one group per detection type, for the
     // Tester submenus.
@@ -33,7 +37,13 @@ struct ContentView: View {
 
     @AppStorage("demoProfile") private var selectedProfile: Int = -1
     @AppStorage("demoRssi") private var rssiText: String = "-50"
+    // Look tab picks. 0 is YETI and 22 is TUXEDO: the app opens on a yeti in
+    // a tuxedo until the player picks something else.
+    @AppStorage("lookChar") private var lookChar: Int = 0
+    @AppStorage("lookOutfit") private var lookOutfit: Int = 22
+    @AppStorage("lookSeasonal") private var lookSeasonal: Bool = true
     @State private var selectedTab: AppTab = .watch
+    @State private var bleCategory: DeviceCategory? = nil
     @State private var isFullScreen = false
     @FocusState private var rssiFocused: Bool
 
@@ -50,6 +60,7 @@ struct ContentView: View {
         _engine = StateObject(wrappedValue: engine)
         _ble = StateObject(wrappedValue: ble)
         _location = StateObject(wrappedValue: location)
+        _localNet = StateObject(wrappedValue: LocalNetworkManager())
         _log = StateObject(wrappedValue: DetectionLogStore())
         var order: [String] = []
         var byType: [String: [DemoProfile]] = [:]
@@ -77,6 +88,9 @@ struct ContentView: View {
                         logPage
                             .tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
                             .tag(AppTab.log)
+                        lookPage(safe: safe)
+                            .tabItem { Label("Look", systemImage: "pawprint.fill") }
+                            .tag(AppTab.look)
                         testerPage
                             .tabItem { Label("Tester", systemImage: "bolt.fill") }
                             .tag(AppTab.tester)
@@ -229,10 +243,300 @@ struct ContentView: View {
                 bleRow
                 RowDivider()
                 locationRow
-                RowDivider()
-                wifiRow
             }
+            nearbyBleSection
+            wifiSection
             Text("Engine 1.56.0 · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { localNet.start() }
+        .onDisappear { localNet.stop() }
+    }
+
+    // MARK: Look page
+
+    // The preview is the real firmware CLEAR screen, drawn from the same
+    // buffer the Watch tab shows, so what you pick is exactly what he is.
+    private func lookPage(safe: GeometryProxy) -> some View {
+        let width = min(max(1, safe.size.width - 32), 500)
+        let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
+        return page {
+            PageHeader(title: "Look", subtitle: "Pick the animal and what he wears. He keeps it on the watch too.")
+            EngineCanvas(
+                engine: engine,
+                maxWidth: width - 12,
+                maxHeight: canvasMaxHeight - 12,
+                interactive: false
+            )
+            .padding(6)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
+            Panel {
+                sectionLabel("Character")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
+                    ForEach(engine.characters.indices, id: \.self) { index in
+                        chip(title: engine.characters[index], selected: lookChar == index) { lookChar = index }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+                RowDivider()
+                sectionLabel("Outfit")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
+                    ForEach(engine.outfits.indices, id: \.self) { index in
+                        chip(title: engine.outfits[index], selected: lookOutfit == index) { lookOutfit = index }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+                RowDivider()
+                Toggle(isOn: $lookSeasonal) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Holiday overlay")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("Santa hat and snow, December 1 to 26")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                }
+                .tint(Theme.mint)
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.vertical, 12)
+            }
+            Text("Outfits are all free on the phone. Slots marked with a hat (wizard, pirate, chef and so on) hide the December hat so they do not fight it.")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear {
+            engine.setCharacter(lookChar)
+            engine.setOutfit(lookOutfit)
+            engine.setSeasonal(lookSeasonal)
+            engine.showClear()
+        }
+        .onChange(of: lookChar) { value in engine.setCharacter(value) }
+        .onChange(of: lookOutfit) { value in engine.setOutfit(value) }
+        .onChange(of: lookSeasonal) { value in engine.setSeasonal(value) }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(Theme.textSecondary)
+            .textCase(.uppercase)
+            .tracking(0.6)
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func chip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background(selected ? Theme.mint : Theme.panelRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    // MARK: Nearby BLE devices (Signals page)
+
+    private var filteredDevices: [BleDevice] {
+        guard let category = bleCategory else { return ble.devices }
+        return ble.devices.filter { $0.category == category }
+    }
+
+    private var bleCategoryCounts: [DeviceCategory: Int] {
+        var out: [DeviceCategory: Int] = [:]
+        for device in ble.devices { out[device.category, default: 0] += 1 }
+        return out
+    }
+
+    private var nearbyBleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Nearby Bluetooth devices")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 4)
+            if ble.devices.isEmpty {
+                Panel {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(ble.poweredOn ? "Nothing heard yet" : "Bluetooth is not scanning")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("Names appear here as devices advertise around you. iPhone hides the real Bluetooth address, so each device gets a private ID.")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(Metrics.rowPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    categorySidebar
+                    Panel {
+                        if filteredDevices.isEmpty {
+                            Text("None of these in range right now.")
+                                .font(.footnote)
+                                .foregroundColor(Theme.textSecondary)
+                                .padding(Metrics.rowPadding)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ForEach(filteredDevices) { device in
+                                if device.id != filteredDevices.first?.id { RowDivider() }
+                                deviceRow(device)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The side bar: All, then every kind that was actually heard, with how
+    // many of each. Tap one to show only that kind; tap it again for All.
+    private var categorySidebar: some View {
+        let counts = bleCategoryCounts
+        return VStack(alignment: .leading, spacing: 6) {
+            sidebarRow(title: "All", count: ble.devices.count, symbol: "square.grid.2x2.fill", selected: bleCategory == nil) {
+                bleCategory = nil
+            }
+            ForEach(DeviceCategory.allCases) { category in
+                let count = counts[category] ?? 0
+                if count > 0 {
+                    sidebarRow(title: category.rawValue, count: count, symbol: category.symbol, selected: bleCategory == category) {
+                        bleCategory = (bleCategory == category) ? nil : category
+                    }
+                }
+            }
+        }
+        .frame(width: 116, alignment: .leading)
+    }
+
+    private func sidebarRow(title: String, count: Int, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.caption2.weight(.semibold))
+                    .frame(width: 15)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: 2)
+                Text("\(count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+            }
+            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
+            .padding(.horizontal, 8)
+            .frame(height: 34)
+            .frame(maxWidth: .infinity)
+            .background(selected ? Theme.mint : Theme.panel, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(count) devices")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func deviceRow(_ device: BleDevice) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: device.category.symbol)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.mint)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name.isEmpty ? "Unnamed device" : device.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(device.name.isEmpty ? Theme.textSecondary : .white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("\(device.category.rawValue) · \(device.id)")
+                    .font(.caption2.monospaced())
+                    .foregroundColor(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 6)
+            Text("\(device.rssi)")
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+    }
+
+    // MARK: Wi-Fi and local network (Signals page)
+
+    private var wifiSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Wi-Fi & local network")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 4)
+            Panel {
+                DotRow(
+                    color: Theme.sky,
+                    title: "This iPhone's connection",
+                    subtitle: "\(localNet.pathText) · IP \(localNet.ipText)",
+                    digits: true
+                )
+                RowDivider()
+                DotRow(
+                    color: localNet.blocked ? Theme.coral : (localNet.services.isEmpty ? Theme.textTertiary : Theme.mint),
+                    title: "Devices on this network",
+                    subtitle: localNet.statusText
+                )
+                if !localNet.services.isEmpty {
+                    RowDivider()
+                    ForEach(localNet.services) { service in
+                        if service.id != localNet.services.first?.id { RowDivider() }
+                        HStack(spacing: 10) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(Theme.sky)
+                                .frame(width: 20)
+                            Text(service.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 6)
+                            Text(service.type)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(Theme.textTertiary)
+                        }
+                        .padding(.horizontal, Metrics.rowPadding)
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+            Text("iPhone does not let apps list nearby Wi-Fi networks. Squatcher shows the network you are on and the devices that answer on it (Bonjour). The watch's own Wi-Fi scan needs the PC or CYD build.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
@@ -391,15 +695,6 @@ struct ContentView: View {
                 settingsButton(label: "Open iPhone settings for Location")
             }
         }
-    }
-
-    private var wifiRow: some View {
-        DotRow(
-            color: Theme.textTertiary,
-            title: "Wi-Fi",
-            subtitle: "iPhone blocks app Wi-Fi scans. Use the PC or CYD build.",
-            titleColor: .white.opacity(0.75)
-        )
     }
 
     private func settingsButton(label: String) -> some View {

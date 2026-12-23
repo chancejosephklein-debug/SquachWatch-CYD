@@ -49,6 +49,17 @@ const char* sqw_ios_catalog(void);
 int sqw_ios_set_location(double lat_deg, double lon_deg, double accuracy_m,
                          long long epoch_sec);
 
+// ---- Look: the character, his outfit, the holiday overlay -------------------
+// The Look tab previews the real firmware CLEAR screen, so it changes the same
+// state the watch uses. All outfits are unlocked at boot (allowAllOutfits).
+// sqw_ios_chars() / sqw_ios_outfits() return JSON [[name, selected], ...].
+const char* sqw_ios_chars(void);
+const char* sqw_ios_outfits(void);
+int sqw_ios_set_char(int idx);       // 1 on success, 0 when out of range
+int sqw_ios_set_outfit(int idx);     // 1 on success, 0 when out of range
+int sqw_ios_set_seasonal(int on);    // holiday hat/snow, Dec 1-26 (Settings::seasonal)
+void sqw_ios_show_clear(void);       // bring the firmware back to CLEAR now
+
 // Called with each piece of firmware Serial output (text is NUL-terminated).
 // Pass NULL to remove the sink. The host test uses this to check log capture;
 // the iPhone app forwards lines to NSLog for live `pymobiledevice3 syslog`.
