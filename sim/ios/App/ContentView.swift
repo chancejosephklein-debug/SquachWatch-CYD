@@ -321,7 +321,12 @@ struct ContentView: View {
             engine.setCharacter(lookChar)
             engine.setOutfit(lookOutfit)
             engine.setSeasonal(lookSeasonal)
-            engine.showClear()
+            // The preview is the real CLEAR screen, so bring it up -- but do
+            // not tear down an open alert card just because Look was tapped.
+            let state = engine.stateText
+            if state != "ALERT" && state != "WATCH_ALERT" && state != "BOOT" {
+                engine.showClear()
+            }
         }
         .onChange(of: lookChar) { value in engine.setCharacter(value) }
         .onChange(of: lookOutfit) { value in engine.setOutfit(value) }

@@ -14780,5 +14780,7 @@ void loop() {
 // SquachWatch-iOS: the Look tab previews the character on the main screen, so
 // it needs a way back there from any other screen (the same trip BACK takes).
 extern "C" void sqw_ios_force_clear(void) {
+    // A raw scan in progress stops first so it does not keep running behind CLEAR.
+    if (state == AppState::RAWSCAN) engine.stopRawScan();
     if (state != AppState::CLEAR) enterClear();
 }

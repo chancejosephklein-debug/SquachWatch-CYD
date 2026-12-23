@@ -39,7 +39,9 @@ final class LocalNetworkManager: ObservableObject {
     ]
 
     private let queue = DispatchQueue(label: "com.squachwatch.localnetwork")
-    private let monitor = NWPathMonitor()
+    // A cancelled NWPathMonitor cannot be restarted, so start() makes a new
+    // one each time the Signals tab appears.
+    private var monitor: NWPathMonitor?
     private var browsers: [NWBrowser] = []
     private var perType: [String: Set<String>] = [:]
     private var started = false
@@ -48,9 +50,11 @@ final class LocalNetworkManager: ObservableObject {
     func start() {
         if started { return }
         started = true
+        blocked = false
         statusText = "Looking for devices..."
 
-        monitor.pathUpdateHandler = { [weak self] path in
+        let pathMonitor = NWPathMonitor()
+        pathMonitor.pathUpdateHandler = { [weak self] path in
             let text: String
             switch path.status {
             case .satisfied:
@@ -68,17 +72,26 @@ final class LocalNetworkManager: ObservableObject {
                 self?.ipText = ip
             }
         }
-        monitor.start(queue: queue)
+        pathMonitor.start(queue: queue)
+        monitor = pathMonitor
 
         for type in LocalNetworkManager.types {
             let browser = NWBrowser(for: .bonjour(type: type, domain: nil), using: .tcp)
             browser.stateUpdateHandler = { [weak self] state in
-                if case .failed = state {
-                    DispatchQueue.main.async {
-                        guard let self = self else { return }
-                        self.blocked = true
-                        self.statusText = "Local network is blocked. Allow it in Settings › Privacy › Local Network."
+                switch state {
+                case .ready:
+                    DispatchQueue.main.async { self?.clearBlocked() }
+                case .failed(let error), .waiting(let error):
+                    // Local network permission being off arrives as a DNS
+                    // policy-denied error (-65570), sometimes as .waiting
+                    // rather than .failed (Apple TN3179).
+                    if LocalNetworkManager.isPolicyDenied(error) {
+                        DispatchQueue.main.async { self?.markBlocked() }
+                    } else if case .failed = state {
+                        DispatchQueue.main.async { self?.statusText = "Local network browse failed: \(error.localizedDescription)" }
                     }
+                default:
+                    break
                 }
             }
             browser.browseResultsChangedHandler = { [weak self] results, _ in
@@ -100,13 +113,36 @@ final class LocalNetworkManager: ObservableObject {
     func stop() {
         guard started else { return }
         started = false
-        monitor.cancel()
+        monitor?.cancel()
+        monitor = nil
         for browser in browsers { browser.cancel() }
         browsers.removeAll()
         perType.removeAll()
         services = []
         blocked = false
         statusText = "Paused"
+    }
+
+    private static func isPolicyDenied(_ error: NWError) -> Bool {
+        switch error {
+        case .dns(let code):
+            return code == -65570          // kDNSServiceErr_PolicyDenied
+        case .posix(let code):
+            return code == .EPERM
+        default:
+            return false
+        }
+    }
+
+    private func markBlocked() {
+        blocked = true
+        statusText = "Local network is blocked. Allow it in Settings › Privacy › Local Network."
+    }
+
+    private func clearBlocked() {
+        guard blocked else { return }
+        blocked = false
+        statusText = services.isEmpty ? "No local devices answered yet" : "\(services.count) local \(services.count == 1 ? "device" : "devices")"
     }
 
     private func update(type: String, names: Set<String>) {

@@ -225,7 +225,7 @@ int main() {
 
     suite("Unknown indices clamp rather than refuse");
     {
-        // Five bits hold 0..31 and this build has 22 outfits, so a peer on
+        // Five bits hold 0..31 and this build has 30 outfits, so a peer on
         // newer firmware can send one we do not have: a wrong hat, not an
         // attack.
         size_t n = encode(mk(15, 31, 3, nullptr), buf);
@@ -237,7 +237,7 @@ int main() {
 
     suite("The seventeenth outfit, and boards from before it");
     {
-        ck("twenty-two outfits", OUTFIT_N == 22);
+        ck("thirty outfits", OUTFIT_N == 30);
         size_t n = encode(mk(3, 16, 1, nullptr), buf);
         ck("outfit 16 survives the trip", decode(buf, n, p) && p.outfit == 16);
         ck("its fifth bit is a spare bit, not a new byte", n == LEN_INDEXED);
@@ -280,6 +280,21 @@ int main() {
         // 1: the wrong hat, as the format chose, and still one frame long.
         ck("its low four bits are 5 and the fifth is set", ((w >> 8) & 0x0F) == 5 && (w & 0x10));
         ck("and it is still the short frame", n == LEN_INDEXED);
+    }
+
+    suite("The tuxedo through Santa, outfits 22 to 29");
+    {
+        for (uint8_t o = 22; o <= 29; o++) {
+            size_t n = encode(mk(3, o, 1, nullptr), buf);
+            ck("a new outfit survives the trip", decode(buf, n, p) && p.outfit == o);
+            const uint16_t w = (uint16_t)(buf[5] | ((uint16_t)buf[6] << 8));
+            ck("low four bits and the fifth bit carry it",
+               ((w >> 8) & 0x0F) == (o & 0x0F) && (((w & 0x10) != 0) == ((o & 0x10) != 0)));
+            ck("and it is still the short frame", n == LEN_INDEXED);
+        }
+        // 31 is the most five bits hold; this build has 30, so 31 clamps to 1.
+        size_t n = encode(mk(3, 31, 1, nullptr), buf);
+        ck("31 clamps into range", decode(buf, n, p) && p.outfit == (31 % 30));
     }
 
     suite("The aura goes visiting, and boards from before it");
