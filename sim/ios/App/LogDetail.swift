@@ -38,9 +38,14 @@ struct LogDetailView: View {
     let entry: DetectionEntry
     let fileName: String
     let onClose: () -> Void
+    // Looked up once when the card opens, not again on every redraw.
+    private let info: DetectionInfoText?
 
-    private var info: DetectionInfoText? {
-        DetectionInfoText.load(type: entry.type, vendor: entry.vendor, name: entry.name)
+    init(entry: DetectionEntry, fileName: String, onClose: @escaping () -> Void) {
+        self.entry = entry
+        self.fileName = fileName
+        self.onClose = onClose
+        self.info = DetectionInfoText.load(type: entry.type, vendor: entry.vendor, name: entry.name)
     }
 
     private var timestampLine: String {
@@ -153,8 +158,7 @@ struct LogDetailView: View {
 
     private var whenPanel: some View {
         Panel {
-            sectionTitle("When")
-            RowDivider()
+            sectionHeader("When")
             if let when = entry.when {
                 detailRow("Date", DetectionLogStore.longDate(when))
                 RowDivider()
@@ -171,8 +175,7 @@ struct LogDetailView: View {
 
     private var devicePanel: some View {
         Panel {
-            sectionTitle("Device")
-            RowDivider()
+            sectionHeader("Device")
             if let info = info, !info.title.isEmpty {
                 detailRow("Kind", info.title)
                 RowDivider()
@@ -195,8 +198,7 @@ struct LogDetailView: View {
 
     private var signalPanel: some View {
         Panel {
-            sectionTitle("Signal")
-            RowDivider()
+            sectionHeader("Signal")
             detailRow("RSSI", "\(entry.rssi) dBm", mono: true, note: "Signal strength in dBm. Closer to zero is stronger; more negative is farther.")
             RowDivider()
             detailRow("Channel", channelValue, mono: true, note: channelNote)
@@ -205,8 +207,7 @@ struct LogDetailView: View {
 
     private var wherePanel: some View {
         Panel {
-            sectionTitle("Where")
-            RowDivider()
+            sectionHeader("Where")
             if entry.hasLocation {
                 detailRow("Latitude", entry.lat, mono: true)
                 RowDivider()
@@ -221,8 +222,7 @@ struct LogDetailView: View {
 
     private var sourcePanel: some View {
         Panel {
-            sectionTitle("In the log file")
-            RowDivider()
+            sectionHeader("In the log file")
             detailRow("File", fileName, mono: true)
             RowDivider()
             detailRow("Line", "\(entry.id)", mono: true)
@@ -233,16 +233,21 @@ struct LogDetailView: View {
 
     // MARK: Pieces
 
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.footnote.weight(.semibold))
-            .foregroundColor(Theme.textSecondary)
-            .textCase(.uppercase)
-            .tracking(0.6)
-            .padding(.horizontal, Metrics.rowPadding)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    // Small caps section title with the hairline under it, as one child, so
+    // the panels stay well inside SwiftUI's ten-child ViewBuilder limit.
+    private func sectionHeader(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(text)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.textSecondary)
+                .textCase(.uppercase)
+                .tracking(0.6)
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            RowDivider()
+        }
     }
 
     private func detailRow(_ label: String, _ value: String, mono: Bool = false, note: String? = nil) -> some View {

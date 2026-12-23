@@ -261,9 +261,7 @@ struct ContentView: View {
                         Text(log.files.isEmpty ? "No detections yet" : "This log is empty")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
-                        Text(log.files.isEmpty
-                            ? "Rows appear here as soon as the watch or the Tester writes a log."
-                            : "Pick another log above, or wait for the next detection.")
+                        Text(logEmptyMessage)
                             .font(.footnote)
                             .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1368,6 +1366,12 @@ struct ContentView: View {
         let state = engine.stateText.uppercased()
         if state == "CLEAR" || state == "HUNT" || state == "SENSING" { return Theme.mint }
         return Color.white.opacity(0.7)
+    }
+
+    private var logEmptyMessage: String {
+        if log.files.isEmpty { return "Rows appear here as soon as the watch or the Tester writes a log." }
+        if log.files.count > 1 { return "Pick another log above, or wait for the next detection." }
+        return "Wait for the next detection."
     }
 
     private var logSubtitle: String? {

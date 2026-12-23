@@ -46,10 +46,7 @@ struct LogFile: Identifiable, Equatable {
     let name: String
     let dayTitle: String   // "Today", "Dec 22, 2026" or "Undated log"
     let chipTitle: String  // "Today", "Dec 22" or "Undated"
-    let modified: Date
-    let size: Int
     let rowCount: Int
-    let stamp: Int         // yyyymmdd from the file name, 0 when undated
     let signature: String
 
     var id: String { name }
@@ -184,10 +181,7 @@ final class DetectionLogStore: ObservableObject {
                 name: item.name,
                 dayTitle: DetectionLogStore.dayTitle(for: item.name),
                 chipTitle: DetectionLogStore.chipTitle(for: item.name),
-                modified: item.modified,
-                size: item.size,
                 rowCount: rows.count,
-                stamp: DetectionLogStore.dayStamp(item.name),
                 signature: signature
             ))
         }
@@ -229,12 +223,12 @@ final class DetectionLogStore: ObservableObject {
 
     private static func parse(_ text: String) -> [DetectionEntry] {
         var rows: [DetectionEntry] = []
-        // Keep empty lines in the split so the row number is the real line
+        // Split on any newline (LF or CRLF, which Swift reads as one
+        // Character) and keep empty lines so the row number is the real line
         // number in the file (the detail card shows it).
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
         for (offset, rawLine) in lines.enumerated() {
-            var line = String(rawLine)
-            if line.hasSuffix("\r") { line.removeLast() }
+            let line = String(rawLine)
             if line.isEmpty { continue }
             let fields = line
                 .split(separator: ",", omittingEmptySubsequences: false)
@@ -298,12 +292,24 @@ final class DetectionLogStore: ObservableObject {
 
     // ---- Text for the detail card -------------------------------------------
 
-    // The local date of a row, written out in full ("Wednesday, December 23, 2026").
-    static func longDate(_ date: Date) -> String {
+    private static let longDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .full
         formatter.timeStyle = .none
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static let utcFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss 'UTC'"
+        return formatter
+    }()
+
+    // The local date of a row, written out in full ("Wednesday, December 23, 2026").
+    static func longDate(_ date: Date) -> String {
+        longDateFormatter.string(from: date)
     }
 
     // The local time with seconds and zone ("10:21:05 AM PST").
@@ -311,14 +317,9 @@ final class DetectionLogStore: ObservableObject {
         timeZoneFormatter.string(from: date)
     }
 
-    // The same moment in UTC, in both shapes: "2026-12-23 18:21:05 UTC" and
-    // the raw column the firmware wrote.
+    // The same moment in UTC: "2026-12-23 18:21:05 UTC".
     static func utcText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss 'UTC'"
-        return formatter.string(from: date)
+        utcFormatter.string(from: date)
     }
 }
 
