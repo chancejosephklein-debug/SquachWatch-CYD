@@ -304,10 +304,11 @@ final class WifiLookupManager: ObservableObject {
             }
             if status == 429 {
                 // WiGLE answers a spent free quota with HTTP 429 and the
-                // message "too many queries today".
+                // message "too many queries today". WiGLE's FAQ says the
+                // daily limit resets at 00:00 US/Pacific time.
                 let message = WifiLookupManager.text((json as? [String: Any])?["message"]).lowercased()
                 if message.contains("today") || message.contains("daily") || message.contains("quota") {
-                    done([], "WiGLE daily query limit reached. WiGLE allows a limited number of queries a day; try again later.")
+                    done([], "WiGLE daily query limit reached. WiGLE allows a limited number of queries a day, reset at midnight Pacific time. Try again later.")
                 } else {
                     done([], "WiGLE is busy (HTTP 429). Try again in a minute.")
                 }

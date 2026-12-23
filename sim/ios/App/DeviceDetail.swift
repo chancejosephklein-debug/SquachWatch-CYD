@@ -130,7 +130,11 @@ struct DeviceDetailView: View {
 }
 
 // Shown when the picked device stops advertising and drops out of the list.
+// If that device is the tracked one, Stop tracking is offered here too, so
+// tracking can be cancelled while the device is out of range.
 struct DeviceLostView: View {
+    let tracked: Bool
+    let onStopTracking: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -147,6 +151,19 @@ struct DeviceLostView: View {
                     .foregroundColor(Theme.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if tracked {
+                    Button(action: onStopTracking) {
+                        Label("Stop tracking", systemImage: "bell.slash.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(Theme.amber)
+                            .padding(.horizontal, 18)
+                            .frame(height: 44)
+                            .background(Theme.amber.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stop tracking this device")
+                    .padding(.top, 4)
+                }
                 Button("Close", action: onClose)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(Theme.mint)

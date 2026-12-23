@@ -106,9 +106,13 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // The device the user asked to track. The iPhone vibrates when it hears
     // this device close (trackPulseRssi or stronger), at most every 2 s.
     @Published private(set) var trackedId: String?
+    // Name of the tracked device, kept in settings, so the Signals tab can
+    // still name it while it is out of range or after a relaunch.
+    @Published private(set) var trackedName = ""
 
     static let trackPulseRssi = -65
     private static let trackedDefaultsKey = "trackedBleId"
+    private static let trackedNameKey = "trackedBleName"
     private let trackFeedback = UINotificationFeedbackGenerator()
     private var lastTrackPulse = Date.distantPast
 
@@ -126,6 +130,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     override init() {
         super.init()
         trackedId = UserDefaults.standard.string(forKey: BleManager.trackedDefaultsKey)
+        trackedName = UserDefaults.standard.string(forKey: BleManager.trackedNameKey) ?? ""
         trackFeedback.prepare()
         central = CBCentralManager(
             delegate: self,
@@ -184,17 +189,27 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         if visible != devices {
             devices = visible
         }
+        // Keep the saved name of the tracked device current while it is in
+        // range (a device tracked by an older build has no saved name yet).
+        if let id = trackedId, let tracked = byId[id], !tracked.name.isEmpty, tracked.name != trackedName {
+            trackedName = tracked.name
+            UserDefaults.standard.set(tracked.name, forKey: BleManager.trackedNameKey)
+        }
     }
 
     // Main thread only (device detail card).
-    func toggleTrack(_ id: String) {
+    func toggleTrack(_ id: String, name: String) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if trackedId == id {
             trackedId = nil
+            trackedName = ""
             UserDefaults.standard.removeObject(forKey: BleManager.trackedDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: BleManager.trackedNameKey)
         } else {
             trackedId = id
+            trackedName = name
             UserDefaults.standard.set(id, forKey: BleManager.trackedDefaultsKey)
+            UserDefaults.standard.set(name, forKey: BleManager.trackedNameKey)
             lastTrackPulse = Date.distantPast
             trackFeedback.prepare()
         }

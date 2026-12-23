@@ -66,7 +66,9 @@ struct ContentView: View {
     @State private var isFullScreen = false
     @State private var logFilter: String? = nil
     @State private var selectedDevice: DevicePick? = nil
-    @State private var wifiRadius: Double = 300
+    // Saved, so the radius picked for the last lookup is still picked after
+    // the app restarts.
+    @AppStorage("wifiRadius") private var wifiRadius: Double = 300
     @State private var showWifiKey = false
     @State private var showAllWifi = false
     @FocusState private var rssiFocused: Bool
@@ -495,6 +497,9 @@ struct ContentView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 4)
+            if let trackedId = ble.trackedId {
+                trackedButton(id: trackedId)
+            }
             if ble.devices.isEmpty {
                 Panel {
                     VStack(alignment: .leading, spacing: 5) {
@@ -529,6 +534,41 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    // The tracked device at a glance, above the list: name, live signal and
+    // whether it is strong enough to make the iPhone vibrate. Tap it for the
+    // full device card. It also shows when the device is out of range.
+    private func trackedButton(id: String) -> some View {
+        let live = ble.devices.first(where: { $0.id == id })
+        let liveName = live?.name ?? ""
+        let name = liveName.isEmpty ? ble.trackedName : liveName
+        let title = "Tracking \(name.isEmpty ? "Unnamed device" : name)"
+        let threshold = BleManager.trackPulseRssi
+        let subtitle: String
+        let color: Color
+        if let live = live {
+            subtitle = "\(live.rssi) dBm now · vibrates at \(threshold) dBm or stronger"
+            color = live.rssi >= threshold ? Theme.mint : Theme.amber
+        } else {
+            subtitle = "Not heard in the last 45 seconds · vibrates at \(threshold) dBm or stronger"
+            color = Theme.textTertiary
+        }
+        return Button {
+            selectedDevice = DevicePick(id: id)
+        } label: {
+            Panel {
+                DotRow(color: color, title: title, subtitle: subtitle) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(Theme.textTertiary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(live == nil ? "Out of range" : "\(live?.rssi ?? 0) dBm")
+        .accessibilityHint("Shows the device card.")
     }
 
     // The side bar: All, then every kind that was actually heard, with how
@@ -640,11 +680,18 @@ struct ContentView: View {
             DeviceDetailView(
                 device: device,
                 tracked: ble.trackedId == device.id,
-                onTrack: { ble.toggleTrack(device.id) },
+                onTrack: { ble.toggleTrack(device.id, name: device.name) },
                 onClose: { selectedDevice = nil }
             )
         } else {
-            DeviceLostView(onClose: { selectedDevice = nil })
+            DeviceLostView(
+                tracked: ble.trackedId == pick.id,
+                onStopTracking: {
+                    ble.toggleTrack(pick.id, name: ble.trackedName)
+                    selectedDevice = nil
+                },
+                onClose: { selectedDevice = nil }
+            )
         }
     }
 
@@ -764,7 +811,7 @@ struct ContentView: View {
                 RowDivider()
                 DisclosureGroup(isExpanded: $showWifiKey) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("WiGLE is the largest public wardriving database. A free account gives an API name and token at wigle.net/account. Both stay on this iPhone and go only to WiGLE. A free account has a small daily query limit, so press Look Up only when you need it.")
+                        Text("WiGLE is the largest public wardriving database. A free account gives an API name and token at wigle.net/account. Both stay on this iPhone and go only to WiGLE. A free account has a small daily query limit that resets at midnight Pacific time, so press Look Up only when you need it.")
                             .font(.footnote)
                             .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
