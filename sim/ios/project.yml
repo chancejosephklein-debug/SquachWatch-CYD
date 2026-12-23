@@ -25,6 +25,8 @@ targets:
       - path: App/EngineCanvas.swift
       - path: App/DetectionLog.swift
       - path: App/LogDetail.swift
+      - path: App/ScanLog.swift
+      - path: App/ScanViews.swift
       - path: App/EngineController.swift
       - path: App/BleManager.swift
       - path: App/LocationManager.swift

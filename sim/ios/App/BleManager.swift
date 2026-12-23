@@ -13,12 +13,23 @@ struct BleMatch: Equatable {
 }
 
 // One advert's reading from sqw_ios_classify_ble(): the match (if any), the
-// raw-scan shape hint ("(iPhone?)", "(audio?)"...) and its kind category
-// ("PHONES", "AUDIO", "TVS"...).
+// raw-scan shape hint ("(iPhone?)", "(audio?)"...), its kind category
+// ("PHONES", "AUDIO", "TVS"...) and the manufacturer company ID with the
+// firmware's name for it ("0x004C" / "Apple").
 struct BleAdvertInfo: Equatable {
     var match: BleMatch?
     var hint: String
     var kindCategory: String
+    var mfgId: String
+    var mfgName: String
+}
+
+// The raw advert fields the scan log keeps: manufacturer data and the service
+// lists, formatted once per unique advert payload.
+struct BleAdvertDetail: Equatable {
+    var mfgHex: String
+    var services: String
+    var serviceData: String
 }
 
 // A device heard in the scan, kept in a small table so the Signals tab can
@@ -87,6 +98,10 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
     case other = "Other"
 
     var id: String { rawValue }
+
+    // True for the firmware detection types (FLOCK, AXON, META...); false for
+    // the name/shape kinds (Phones, Audio, TV...).
+    var isMatchedType: Bool { DeviceCategory(typeCode: rawValue) != nil }
 
     // The label for a type code from sqw_ios_classify_ble(), or nil for a
     // code that is not a BLE-matchable detection type.
@@ -199,7 +214,7 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
 // {"type","title","vendor","conf","hint","cat"}.
 enum BleClassifier {
     static func classify(_ payload: [UInt8]) -> BleAdvertInfo {
-        let empty = BleAdvertInfo(match: nil, hint: "", kindCategory: "")
+        let empty = BleAdvertInfo(match: nil, hint: "", kindCategory: "", mfgId: "", mfgName: "")
         guard !payload.isEmpty else { return empty }
         let raw = payload.withUnsafeBufferPointer { buf -> UnsafePointer<CChar>? in
             guard let base = buf.baseAddress else { return nil }
@@ -224,7 +239,9 @@ enum BleClassifier {
         return BleAdvertInfo(
             match: match,
             hint: row["hint"] as? String ?? "",
-            kindCategory: row["cat"] as? String ?? ""
+            kindCategory: row["cat"] as? String ?? "",
+            mfgId: row["mfg"] as? String ?? "",
+            mfgName: row["mfgName"] as? String ?? ""
         )
     }
 }
@@ -257,6 +274,10 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     private var lastTrackPulse = Date.distantPast
 
     var onAdvertisement: (([UInt8], Int, Int, [UInt8]) -> Void)?
+    // The phone's current position for the scan log (lat, lon, accuracy in
+    // metres), or nil when there is no fix. Set by ContentView from
+    // LocationManager.
+    var fixProvider: (() -> (lat: Double, lon: Double, acc: Double)?)?
 
     private var central: CBCentralManager!
     private var pausedByUser = false
@@ -266,9 +287,10 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // Row order of the visible list, so rows stay put between a device
     // arriving and leaving (see publishAdvertCount).
     private var orderedIds: [String] = []
-    // Latest advert reading per device, kept with the advert bytes it came
-    // from so the firmware matcher runs again only when the advert changes.
-    private var advertCache: [String: (payload: [UInt8], info: BleAdvertInfo)] = [:]
+    // Latest advert reading and log fields per device, kept with the advert
+    // bytes they came from so the matcher and hex formatting run again only
+    // when the advert changes.
+    private var advertCache: [String: (payload: [UInt8], info: BleAdvertInfo, detail: BleAdvertDetail)] = [:]
 
     override init() {
         super.init()
@@ -371,57 +393,67 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             stateText = "Bluetooth is ready"
             startScan()
         case .poweredOff:
+            stopScanSession("bluetooth_off")
             poweredOn = false
-            scanning = false
             needsSettings = true
             stateText = "Bluetooth is off. Turn it on in Settings."
         case .unauthorized:
+            stopScanSession("permission")
             poweredOn = false
-            scanning = false
             needsSettings = true
             stateText = "Bluetooth permission is off. Allow it in Settings."
         case .unsupported:
+            stopScanSession("bluetooth_off")
             poweredOn = false
-            scanning = false
             needsSettings = false
             stateText = "This iPhone does not support Bluetooth LE."
         case .resetting:
+            stopScanSession("bluetooth_reset")
             poweredOn = false
-            scanning = false
             needsSettings = false
             stateText = "Bluetooth is restarting..."
         case .unknown:
+            stopScanSession("bluetooth_off")
             poweredOn = false
-            scanning = false
             needsSettings = false
             stateText = "Waiting for Bluetooth..."
         @unknown default:
+            stopScanSession("bluetooth_off")
             poweredOn = false
-            scanning = false
             needsSettings = false
             stateText = "Bluetooth state is unknown."
         }
     }
 
     func startScan() {
-        guard poweredOn else { return }
+        guard poweredOn, !scanning else { return }
         central.stopScan()
         central.scanForPeripherals(
             withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
         scanning = true
+        // One scan log file per scan session: it opens when scanning starts
+        // and closes when scanning stops (pause, background, Bluetooth off).
+        _ = sqw_ios_scan_begin(Int64(Date().timeIntervalSince1970))
+    }
+
+    // Stops CoreBluetooth and closes the scan session file; reason is written
+    // into the file's "# end_reason" line.
+    private func stopScanSession(_ reason: String) {
+        central.stopScan()
+        scanning = false
+        _ = sqw_ios_scan_end(Int64(Date().timeIntervalSince1970), reason)
     }
 
     func stopScan() {
-        central.stopScan()
-        scanning = false
+        stopScanSession("stopped")
     }
 
     func toggleScan() {
         if scanning {
             pausedByUser = true
-            stopScan()
+            stopScanSession("paused")
         } else {
             pausedByUser = false
             startScan()
@@ -431,12 +463,12 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // Entering the background stops scanning (iOS does not let an app scan
     // freely there); returning to the foreground restarts it unless the user
     // paused it with the button. The short inactive state in between -- the
-    // app switcher, Control Center, a system alert -- keeps the scan running.
+    // app switcher, Control Center, a system alert -- keeps the scan running
+    // and the scan session open.
     func handleScenePhase(active: Bool, background: Bool) {
         guard poweredOn else { return }
         if background {
-            central.stopScan()
-            scanning = false
+            stopScanSession("background")
         } else if active, !pausedByUser {
             startScan()
         }
@@ -458,6 +490,10 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         let payload = AdPayload.build(from: advertisementData, fallbackName: name)
         if payload.isEmpty { return }
         let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? false
+        // TX power in dBm, or 128 when the advert gave none (the scan log
+        // takes 128.. as "no value").
+        let txPower = (advertisementData[CBAdvertisementDataTxPowerLevelKey] as? NSNumber)?.intValue
+        let tx = (txPower != nil && txPower! >= -127 && txPower! <= 127) ? txPower! : 128
         let addr = AdPayload.pseudoAddress(peripheral.identifier)
         advertTotal += 1
 
@@ -483,11 +519,14 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         // Ask the firmware's signature tables what this advert is. Re-run only
         // when the advert bytes change (the scan response adds a name, etc.).
         let info: BleAdvertInfo
+        let detail: BleAdvertDetail
         if let cached = advertCache[id], cached.payload == payload {
             info = cached.info
+            detail = cached.detail
         } else {
             info = BleClassifier.classify(payload)
-            advertCache[id] = (payload, info)
+            detail = BleManager.advertDetail(advertisementData)
+            advertCache[id] = (payload, info, detail)
         }
         // A match, once found, is kept: a later advert without the field that
         // matched does not take the label away.
@@ -505,6 +544,25 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
         deviceTable[id] = device
 
+        // Every advert goes into the open scan session file, matched or not,
+        // with the phone's position when there is a fix.
+        let fix = fixProvider?()
+        payload.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            _ = sqw_ios_scan_note(
+                Int64(now.timeIntervalSince1970),
+                id, device.name, Int32(rssi),
+                device.category.rawValue,
+                device.match?.type ?? "", device.match?.vendor ?? "",
+                device.match?.conf ?? "", device.match?.title ?? "",
+                device.hint, info.kindCategory,
+                connectable ? 1 : 0, Int32(tx),
+                info.mfgId, info.mfgName, detail.mfgHex, detail.services, detail.serviceData,
+                base, Int32(buf.count),
+                fix?.lat ?? 0, fix?.lon ?? 0, fix?.acc ?? 0
+            )
+        }
+
         // Track: vibrate when the chosen device is heard close, at most once
         // every two seconds so the phone does not buzz without pause. This
         // delegate runs on the main queue (the manager was made on .main).
@@ -515,5 +573,45 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
 
         onAdvertisement?(addr, rssi, connectable ? 0x00 : 0x03, payload)
+    }
+
+    // The advert fields the scan log keeps: manufacturer data and the service
+    // lists, formatted once per unique advert payload.
+    private static func advertDetail(_ data: [String: Any]) -> BleAdvertDetail {
+        var mfgHex = ""
+        if let mfg = data[CBAdvertisementDataManufacturerDataKey] as? Data {
+            mfgHex = hexText(mfg)
+        }
+        var services: [String] = []
+        if let ids = data[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] {
+            services.append(contentsOf: ids.map(uuidText))
+        }
+        if let ids = data[CBAdvertisementDataOverflowServiceUUIDsKey] as? [CBUUID] {
+            services.append(contentsOf: ids.map(uuidText))
+        }
+        var serviceData = ""
+        if let dict = data[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] {
+            let pairs: [(String, String)] = dict.map { (uuidText($0.key), hexText($0.value)) }
+            serviceData = pairs
+                .sorted { $0.0 < $1.0 }
+                .map { "\($0.0)=\($0.1)" }
+                .joined(separator: ";")
+        }
+        return BleAdvertDetail(
+            mfgHex: mfgHex,
+            services: services.joined(separator: ";"),
+            serviceData: serviceData
+        )
+    }
+
+    private static func hexText(_ data: Data) -> String {
+        data.map { String(format: "%02X", $0) }.joined()
+    }
+
+    // "0x180F" for a 16-bit (or 32-bit) UUID, the full string for a 128-bit one.
+    private static func uuidText(_ id: CBUUID) -> String {
+        let n = id.data.count
+        if n == 2 || n == 4 { return "0x" + id.uuidString }
+        return id.uuidString
     }
 }

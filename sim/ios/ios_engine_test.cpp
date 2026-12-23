@@ -6,6 +6,7 @@
 // Swift/CoreBluetooth/Xcode layer still needs a Mac to build.
 #include "ios_engine.h"
 #include "settings.h"
+#include "signatures.h"
 
 #include <cstdio>
 #include <cstring>
@@ -505,6 +506,173 @@ int main(int argc, char** argv) {
         ad(p, 0x01, {0x06});
         ad(p, 0xFF, {0x4C, 0x00, 0x10, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00});
         if (!parity(p, 0xC8, nullptr, nullptr)) return 1;
+    }
+    // ---- Scan session log: every advert (matched or not) goes into a CSV ----
+    {
+        auto readFile = [](const std::string& p) -> std::string {
+            std::ifstream f(p, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        };
+        auto field = [](const std::string& row, int idx) -> std::string {
+            size_t a = 0;
+            for (int i = 0; i < idx; i++) {
+                const size_t c = row.find(',', a);
+                if (c == std::string::npos) return "";
+                a = c + 1;
+            }
+            const size_t b = row.find(',', a);
+            return row.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        };
+        auto fail = [](const char* what) -> int {
+            std::fprintf(stderr, "scan log: %s\n", what);
+            return 1;
+        };
+        const long long t0 = 1798065600LL;
+        if (sqw_ios_scan_end(t0, "test") != 0) return fail("end with no session was accepted");
+        if (!sqw_ios_scan_begin(t0)) return fail("begin failed");
+        if (sqw_ios_scan_begin(t0)) return fail("second begin was accepted");
+        const std::string f1 = sqw_ios_scan_file();
+        if (f1.find("/Scans/scan-") == std::string::npos || f1.size() < 4 ||
+            f1.substr(f1.size() - 4) != ".csv" || !std::filesystem::exists(f1)) {
+            return fail("session file name or path wrong");
+        }
+        std::string s = readFile(f1);
+        if (!contains(s, "# format,1\n") || !contains(s, "# started,20") ||
+            !contains(s, "# adverts,0\n") || !contains(s, "# devices,0\n") ||
+            !contains(s, "first_seen,last_seen,seconds,adverts,best_rssi,last_rssi,category,type,") ||
+            !contains(s, "last_lat,last_lon,last_acc\n") || contains(s, "# ended,")) {
+            return fail("fresh session header wrong");
+        }
+
+        // FLOCK advert (manufacturer 0x09C8 + the battery name). Its classify
+        // JSON now carries the company ID and the firmware's name for it.
+        std::vector<uint8_t> flock = {0x02, 0x01, 0x06, 0x05, 0xFF, 0xC8, 0x09, 0x00, 0x01, 0x02,
+                                      0x0F, 0x09, 'F','S',' ','E','x','t',' ','B','a','t','t','e','r','y'};
+        std::string j = sqw_ios_classify_ble(flock.data(), (int)flock.size());
+        const char* flockMfgPtr = mfgIdName(0x09C8);
+        const std::string flockMfg = flockMfgPtr ? flockMfgPtr : "";
+        if (j.find("\"mfg\":\"0x09C8\"") == std::string::npos ||
+            j.find("\"mfgName\":\"" + flockMfg + "\"") == std::string::npos ||
+            j.find("\"type\":\"FLOCK\"") == std::string::npos) {
+            return fail("classify JSON missing mfg fields");
+        }
+        std::string emptyJson = sqw_ios_classify_ble(nullptr, 0);
+        if (emptyJson.find("\"mfg\":\"\"") == std::string::npos ||
+            emptyJson.find("\"mfgName\":\"\"") == std::string::npos) {
+            return fail("classify JSON mfg fields not empty for an empty payload");
+        }
+        const std::string flockHex = "02010605FFC8090001020F094653204578742042617474657279";
+
+        // Same FLOCK device three times (stronger later, a longer payload, a
+        // new fix), an unnamed iPhone advert (no detection) with no fix, and a
+        // name with a comma and a line break.
+        if (!sqw_ios_scan_note(t0 + 1, "A1:B2:C3:D4:E5:F6", "FS Ext Battery", -60, "FLOCK", "FLOCK",
+                               "Flock-BLE", "HIGH CONF", "FLOCK POWER", "", "",
+                               1, -59, "0x09C8", flockMfg.c_str(), "C809000102", "", "",
+                               flock.data(), (int)flock.size(), 49.1234567, -121.9876543, 12.4)) {
+            return fail("note 1 rejected");
+        }
+        std::vector<uint8_t> flock2 = flock;
+        flock2.push_back(0x02); flock2.push_back(0x0A); flock2.push_back(0xC4);   // TX power AD
+        if (!sqw_ios_scan_note(t0 + 2, "A1:B2:C3:D4:E5:F6", "", -52, "FLOCK", "", "", "", "", "", "",
+                               1, -60, "", "", "", "", "", flock2.data(), (int)flock2.size(),
+                               49.2, -121.9, 8.0)) {
+            return fail("note 2 rejected");
+        }
+        std::vector<uint8_t> iphone = {0x02, 0x01, 0x06, 0x0A, 0xFF, 0x4C, 0x00, 0x10, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00};
+        const std::string iname = "Alice's Phone";
+        iphone.push_back((uint8_t)(iname.size() + 1));
+        iphone.push_back(0x09);
+        iphone.insert(iphone.end(), iname.begin(), iname.end());
+        const char* applePtr = mfgIdName(0x004C);
+        const std::string appleName = applePtr ? applePtr : "";
+        if (!sqw_ios_scan_note(t0 + 2, "C0:11:22:33:44:55", iname.c_str(), -67, "Phones", "", "", "", "",
+                               "(iPhone?)", "PHONES", 0, 128, "0x004C", appleName.c_str(), "4C00100500000000",
+                               "", "", iphone.data(), (int)iphone.size(), 0.0, 0.0, 0.0)) {
+            return fail("note iPhone rejected");
+        }
+        if (!sqw_ios_scan_note(t0 + 2, "AA:BB:CC:DD:EE:01", "Bad,Name\nX", -80, "Phones", "", "", "", "",
+                               "", "", 0, 128, "", "", "", "", "",
+                               iphone.data(), (int)iphone.size(), 0.0, 0.0, 0.0)) {
+            return fail("note 4 rejected");
+        }
+        // 4 s after the start: this note also writes the mid-scan snapshot.
+        if (!sqw_ios_scan_note(t0 + 4, "A1:B2:C3:D4:E5:F6", "", -49, "FLOCK", "", "", "", "", "", "",
+                               1, -60, "", "", "", "", "", flock2.data(), (int)flock2.size(), 0.0, 0.0, 0.0)) {
+            return fail("note 3 rejected");
+        }
+        // A snapshot went out mid-scan (3 s passed): rows are on disk, no end yet.
+        s = readFile(f1);
+        if (!contains(s, "# devices,3\n") || contains(s, "# ended,") ||
+            !contains(s, "# adverts,5\n") ||
+            !contains(s, ",FLOCK,FLOCK,Flock-BLE,HIGH CONF,FLOCK POWER,FS Ext Battery,A1:B2:C3:D4:E5:F6,")) {
+            return fail("mid-scan snapshot missing rows");
+        }
+        if (!sqw_ios_scan_end(t0 + 65, "background")) return fail("end failed");
+        if (sqw_ios_scan_end(t0 + 66, "background")) return fail("second end was accepted");
+        s = readFile(f1);
+        if (!contains(s, "# ended,20") || !contains(s, "# duration_s,65\n") ||
+            !contains(s, "# end_reason,background\n") || !contains(s, "# adverts,5\n") ||
+            !contains(s, "# devices,3\n") || !contains(s, "# categories,Phones:2;FLOCK:1\n")) {
+            return fail("ended session header wrong");
+        }
+        std::string row = rowWith(s, ",A1:B2:C3:D4:E5:F6,");
+        if (row.empty() || field(row, 2) != "3" || field(row, 3) != "3" || field(row, 4) != "-49" ||
+            field(row, 5) != "-49" || field(row, 6) != "FLOCK" || field(row, 7) != "FLOCK" ||
+            field(row, 8) != "Flock-BLE" || field(row, 9) != "HIGH CONF" ||
+            field(row, 10) != "FLOCK POWER" || field(row, 11) != "FS Ext Battery" ||
+            field(row, 12) != "A1:B2:C3:D4:E5:F6" || field(row, 15) != "true" ||
+            field(row, 16) != "-60" || field(row, 17) != "0x09C8" || field(row, 18) != flockMfg ||
+            field(row, 19) != "C809000102" || field(row, 22) != flockHex + ";" + flockHex + "020AC4" ||
+            field(row, 23) != "2" || field(row, 24) != "49.1234567" || field(row, 25) != "-121.9876543" ||
+            field(row, 26) != "12" || field(row, 27) != "49.2000000" || field(row, 28) != "-121.9000000" ||
+            field(row, 29) != "8") {
+            std::fprintf(stderr, "scan log FLOCK row wrong: %s\n", row.c_str());
+            return 1;
+        }
+        row = rowWith(s, ",C0:11:22:33:44:55,");
+        if (row.empty() || field(row, 3) != "1" || field(row, 4) != "-67" || field(row, 6) != "Phones" ||
+            field(row, 7) != "" || field(row, 8) != "" || field(row, 11) != iname ||
+            field(row, 13) != "(iPhone?)" || field(row, 14) != "PHONES" ||
+            field(row, 15) != "false" || field(row, 16) != "" || field(row, 17) != "0x004C" ||
+            field(row, 18) != appleName || field(row, 19) != "4C00100500000000" ||
+            field(row, 23) != "1" || field(row, 24) != "" || field(row, 29) != "") {
+            std::fprintf(stderr, "scan log iPhone row wrong: %s\n", row.c_str());
+            return 1;
+        }
+        row = rowWith(s, ",AA:BB:CC:DD:EE:01,");
+        if (row.empty() || field(row, 11) != "Bad.Name.X") {
+            return fail("comma or line break was not replaced with a dot");
+        }
+
+        // A second session is a second file; the first file is left as it was.
+        const long long t1 = t0 + 100;
+        if (!sqw_ios_scan_begin(t1)) return fail("second session begin failed");
+        const std::string f2 = sqw_ios_scan_file();
+        if (f2 == f1 || !std::filesystem::exists(f2)) return fail("second session reused the first file");
+        if (!sqw_ios_scan_note(t1 + 1, "11:22:33:44:55:66", "TV", -70, "TV", "", "", "", "", "", "TVS",
+                               0, 128, "", "", "", "", "", iphone.data(), (int)iphone.size(), 0, 0, 0)) {
+            return fail("second session note rejected");
+        }
+        if (!sqw_ios_scan_end(t1 + 10, "paused")) return fail("second session end failed");
+        s = readFile(f2);
+        row = rowWith(s, ",11:22:33:44:55:66,");
+        if (!contains(s, "# end_reason,paused\n") || !contains(s, "# devices,1\n") ||
+            !contains(s, "# adverts,1\n") || row.empty() || field(row, 6) != "TV" ||
+            field(row, 7) != "" || field(row, 11) != "TV" || field(row, 14) != "TVS") {
+            return fail("second session file wrong");
+        }
+        s = readFile(f1);
+        if (!contains(s, "# end_reason,background\n") || contains(s, "# end_reason,paused")) {
+            return fail("first session file changed after the second session");
+        }
+        // Same second again: the name gets a -2 suffix instead of overwriting.
+        if (!sqw_ios_scan_begin(t1)) return fail("third session begin failed");
+        const std::string f3 = sqw_ios_scan_file();
+        if (f3 == f2 || f3.find("-2.csv") == std::string::npos) {
+            return fail("same-second session did not get a -2 name");
+        }
+        if (!sqw_ios_scan_end(t1 + 5, "stopped")) return fail("third session end failed");
     }
     std::printf("IOS_ENGINE_OK state=%s log_dir=%s csv_bytes=%zu fw_log_bytes=%zu\n",
                 sqw_ios_state(), sqw_ios_log_dir(), all.size(), g_logText.size());

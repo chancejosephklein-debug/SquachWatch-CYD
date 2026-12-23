@@ -22,11 +22,16 @@
 
 extern "C" void sqw_ios_force_clear(void);   // main.cpp, SQW_IOS builds
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <fstream>
+#include <map>
+#include <set>
 #include <strings.h>
 #include <string>
 #include <vector>
@@ -190,6 +195,229 @@ static bool uuid128Is(const uint8_t* le, const char* hex) {
     for (int k = 0; k < 16; k++) if (le[15 - k] != be[k]) return false;
     return true;
 }
+
+// ---- BLE scan sessions (see the scan section of ios_engine.h) ----------------
+// One CSV per scan. Every advert the phone hears reaches sqw_ios_scan_note();
+// the record for a device keeps its first and last time, advert count, best
+// and last signal, its label, the advert detail and the phone's position.
+namespace {
+
+struct ScanRec {
+    long long first = 0, last = 0;
+    int adverts = 0, best = 0, lastRssi = 0;
+    std::string id, name, category, type, vendor, conf, heading, hint, kind;
+    std::string mfgId, mfgName, mfgData, services, serviceData;
+    bool connectable = false;
+    int tx = 128;                    // 128 = the advert gave no TX power
+    std::set<std::string> payloadSet;
+    std::vector<std::string> payloads;   // first 4 distinct payloads, for the file
+    std::string lat, lon, acc, lastLat, lastLon, lastAcc;
+};
+
+struct ScanSessionState {
+    bool active = false;
+    long long started = 0, ended = 0, updated = 0, lastWrite = 0;
+    int totalAdverts = 0;
+    std::string file, name, reason;
+    bool dirty = false;
+    std::vector<std::string> order;
+    std::map<std::string, ScanRec> recs;
+};
+
+ScanSessionState g_scan;
+
+// Commas and control characters become dots so a name never shifts columns.
+std::string scanSafe(const char* s, size_t maxLen) {
+    std::string r;
+    for (; s && *s && r.size() < maxLen; s++) {
+        const unsigned char c = (unsigned char)*s;
+        r += (c == ',' || c < 0x20 || c == 0x7F) ? '.' : (char)c;
+    }
+    return r;
+}
+
+std::string scanHex(const uint8_t* d, size_t n) {
+    static const char H[] = "0123456789ABCDEF";
+    std::string s;
+    s.reserve(n * 2);
+    for (size_t i = 0; i < n; i++) {
+        s += H[d[i] >> 4];
+        s += H[d[i] & 0x0F];
+    }
+    return s;
+}
+
+std::string scanIsoUtc(long long epoch) {
+    time_t t = (time_t)epoch;
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    char b[32];
+    snprintf(b, sizeof b, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+             tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return b;
+}
+
+std::string scanIsoLocal(long long epoch) {
+    time_t t = (time_t)epoch;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    char b[64];
+    if (strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S %z", &tm) == 0) b[0] = 0;
+    return b;
+}
+
+// scan-YYYYMMDD-HHMMSS.csv in local time; bump > 1 adds a -2, -3... suffix.
+std::string scanFileName(long long epoch, int bump) {
+    time_t t = (time_t)epoch;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    char b[80];
+    if (bump <= 1) {
+        snprintf(b, sizeof b, "scan-%04d%02d%02d-%02d%02d%02d.csv",
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                 tm.tm_hour, tm.tm_min, tm.tm_sec);
+    } else {
+        snprintf(b, sizeof b, "scan-%04d%02d%02d-%02d%02d%02d-%d.csv",
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                 tm.tm_hour, tm.tm_min, tm.tm_sec, bump);
+    }
+    return b;
+}
+
+std::string scanCoord(double v) {
+    char b[32];
+    snprintf(b, sizeof b, "%.7f", v);
+    return b;
+}
+
+std::string scanAcc(double v) {
+    long a = (long)std::llround(v);
+    if (a < 1) a = 1;
+    if (a > 255) a = 255;
+    return std::to_string(a);
+}
+
+const char kScanColumns[] =
+    "first_seen,last_seen,seconds,adverts,best_rssi,last_rssi,category,type,"
+    "vendor,conf,heading,name,id,hint,kind,connectable,tx,mfg_id,mfg_name,"
+    "mfg_data,services,service_data,payloads,payload_count,lat,lon,acc,"
+    "last_lat,last_lon,last_acc\n";
+
+std::string scanBuild() {
+    std::string out;
+    out.reserve(2048 + g_scan.order.size() * 400);
+    out += "# Squatcher BLE scan log\n";
+    out += "# format,1\n";
+    out += "# app,Squatcher 1.56.0\n";
+    out += "# started," + scanIsoUtc(g_scan.started) + "\n";
+    out += "# started_local," + scanIsoLocal(g_scan.started) + "\n";
+    if (!g_scan.active && g_scan.ended > 0) {
+        out += "# ended," + scanIsoUtc(g_scan.ended) + "\n";
+        out += "# duration_s," + std::to_string(g_scan.ended - g_scan.started) + "\n";
+        out += "# end_reason," + (g_scan.reason.empty() ? std::string("stopped") : g_scan.reason) + "\n";
+    }
+    out += "# updated," + scanIsoUtc(g_scan.updated > 0 ? g_scan.updated : g_scan.started) + "\n";
+    out += "# adverts," + std::to_string(g_scan.totalAdverts) + "\n";
+    out += "# devices," + std::to_string(g_scan.order.size()) + "\n";
+    // What the scan heard, by group label, most seen first.
+    std::map<std::string, int> catCount;
+    for (const auto& id : g_scan.order) {
+        auto it = g_scan.recs.find(id);
+        if (it == g_scan.recs.end()) continue;
+        const std::string& c = it->second.category.empty() ? std::string("Other") : it->second.category;
+        catCount[c]++;
+    }
+    std::vector<std::pair<std::string, int>> cats(catCount.begin(), catCount.end());
+    std::sort(cats.begin(), cats.end(), [](const std::pair<std::string, int>& a,
+                                          const std::pair<std::string, int>& b) {
+        if (a.second != b.second) return a.second > b.second;
+        return a.first < b.first;
+    });
+    out += "# categories,";
+    for (size_t i = 0; i < cats.size(); i++) {
+        if (i) out += ';';
+        out += cats[i].first + ":" + std::to_string(cats[i].second);
+    }
+    out += "\n# note,commas and line breaks in text fields are written as dots so columns do not shift\n";
+    out += kScanColumns;
+    for (const auto& id : g_scan.order) {
+        auto it = g_scan.recs.find(id);
+        if (it == g_scan.recs.end()) continue;
+        const ScanRec& r = it->second;
+        std::string row;
+        bool firstField = true;
+        auto add = [&row, &firstField](const std::string& v) {
+            if (!firstField) row += ',';
+            row += v;
+            firstField = false;
+        };
+        add(scanIsoUtc(r.first));
+        add(scanIsoUtc(r.last));
+        add(std::to_string(r.last - r.first));
+        add(std::to_string(r.adverts));
+        add(std::to_string(r.best));
+        add(std::to_string(r.lastRssi));
+        add(r.category);
+        add(r.type);
+        add(r.vendor);
+        add(r.conf);
+        add(r.heading);
+        add(r.name);
+        add(r.id);
+        add(r.hint);
+        add(r.kind);
+        add(r.connectable ? "true" : "false");
+        add(r.tx >= -127 && r.tx <= 127 ? std::to_string(r.tx) : std::string());
+        add(r.mfgId);
+        add(r.mfgName);
+        add(r.mfgData);
+        add(r.services);
+        add(r.serviceData);
+        std::string pl;
+        for (size_t i = 0; i < r.payloads.size(); i++) {
+            if (i) pl += ';';
+            pl += r.payloads[i];
+        }
+        add(pl);
+        add(std::to_string((int)r.payloadSet.size()));
+        add(r.lat);
+        add(r.lon);
+        add(r.acc);
+        add(r.lastLat);
+        add(r.lastLon);
+        add(r.lastAcc);
+        out += row;
+        out += '\n';
+    }
+    return out;
+}
+
+// Write through a .tmp file and rename, so a reader never sees half a file.
+// The .tmp name does not end in .csv, so the app's list ignores it.
+void scanWrite() {
+    if (g_scan.file.empty()) return;
+    const std::string body = scanBuild();
+    const std::string tmp = g_scan.file + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f.write(body.data(), (std::streamsize)body.size());
+        if (!f.good()) { f.close(); std::error_code ec; std::filesystem::remove(tmp, ec); return; }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, g_scan.file, ec);
+    if (ec) {
+        std::error_code ec2;
+        std::filesystem::remove(g_scan.file, ec2);
+        std::filesystem::rename(tmp, g_scan.file, ec);
+        if (ec) { std::filesystem::remove(tmp, ec2); return; }
+    }
+    g_scan.lastWrite = g_scan.updated;
+    g_scan.dirty = false;
+}
+
+}   // namespace
 
 extern "C" {
 
@@ -416,6 +644,7 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len) {
     bool matchedByName = false;
     char name[20] = {0};
     std::string hint, cat;
+    std::string mfgHex, mfgName;
     if (payload && len > 0) {
         const size_t n = (size_t)(len > 255 ? 255 : len);
         AdFields::copyName(payload, n, name, sizeof name);
@@ -425,6 +654,10 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len) {
         const size_t mfgLen = AdFields::find(payload, n, 0xFF, 0, &mfg);
         if (mfgLen >= 2) {
             const uint16_t mfgId = (uint16_t)(mfg[0] | ((uint16_t)mfg[1] << 8));
+            char mfgBuf[8];
+            snprintf(mfgBuf, sizeof mfgBuf, "0x%04X", mfgId);
+            mfgHex = mfgBuf;
+            if (const char* nm = mfgIdName(mfgId)) mfgName = nm;
             type = lookupMfgId(mfgId);
             label = mfgIdName(mfgId);
             if (type == DetectionType::AIRTAG && !isAirTagPayload(payload, (uint8_t)n)) {
@@ -568,12 +801,123 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len) {
     out += jsonEscaped(vendor ? vendor : "");
     out += "\",\"conf\":\"";
     out += type != DetectionType::UNKNOWN ? confidenceLabel(conf) : "";
+    out += "\",\"mfg\":\"";
+    out += mfgHex;
+    out += "\",\"mfgName\":\"";
+    out += jsonEscaped(mfgName.c_str());
     out += "\",\"hint\":\"";
     out += jsonEscaped(hint.c_str());
     out += "\",\"cat\":\"";
     out += jsonEscaped(cat.c_str());
     out += "\"}";
     return out.c_str();
+}
+
+// ---- BLE scan sessions: every advert the phone hears, one CSV per scan ------
+int sqw_ios_scan_begin(long long epoch_sec) {
+    if (g_scan.active) return 0;
+    if (epoch_sec <= 0 || g_log_dir.empty()) return 0;
+    const std::string dir = g_log_dir + "/Scans";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (!std::filesystem::is_directory(dir, ec)) return 0;
+    g_scan = ScanSessionState();
+    g_scan.started = epoch_sec;
+    g_scan.updated = epoch_sec;
+    g_scan.lastWrite = epoch_sec;
+    for (int bump = 1; bump < 1000; bump++) {
+        const std::string nm = scanFileName(epoch_sec, bump);
+        if (!std::filesystem::exists(dir + "/" + nm, ec)) {
+            g_scan.name = nm;
+            break;
+        }
+    }
+    if (g_scan.name.empty()) return 0;
+    g_scan.file = dir + "/" + g_scan.name;
+    g_scan.active = true;
+    g_scan.dirty = true;
+    scanWrite();          // the file exists from the first second of the scan
+    return 1;
+}
+
+int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int rssi,
+                      const char* category, const char* type, const char* vendor,
+                      const char* conf, const char* heading, const char* hint,
+                      const char* kind, int connectable, int tx,
+                      const char* mfg_id, const char* mfg_name, const char* mfg_data,
+                      const char* services, const char* service_data,
+                      const uint8_t* payload, int payload_len,
+                      double lat, double lon, double acc) {
+    if (!g_scan.active || !id || !*id || epoch_sec <= 0) return 0;
+    if (epoch_sec < g_scan.started) epoch_sec = g_scan.started;
+    auto ins = g_scan.recs.emplace(id, ScanRec());
+    ScanRec& r = ins.first->second;
+    if (ins.second) {
+        g_scan.order.push_back(id);
+        r.first = epoch_sec;
+        r.best = rssi;
+    }
+    r.last = epoch_sec;
+    r.adverts++;
+    r.lastRssi = rssi;
+    if (rssi > r.best) r.best = rssi;
+    r.id = scanSafe(id, 32);
+    if (name && *name) r.name = scanSafe(name, 64);
+    if (category && *category) r.category = scanSafe(category, 32);
+    if (type && *type) r.type = scanSafe(type, 24);
+    if (vendor && *vendor) r.vendor = scanSafe(vendor, 32);
+    if (conf && *conf) r.conf = scanSafe(conf, 16);
+    if (heading && *heading) r.heading = scanSafe(heading, 32);
+    if (hint && *hint && strcmp(hint, "(unnamed)") != 0) r.hint = scanSafe(hint, 24);
+    if (kind && *kind) r.kind = scanSafe(kind, 16);
+    r.connectable = connectable != 0;
+    if (tx >= -127 && tx <= 127) r.tx = tx;
+    if (mfg_id && *mfg_id) r.mfgId = scanSafe(mfg_id, 12);
+    if (mfg_name && *mfg_name) r.mfgName = scanSafe(mfg_name, 32);
+    if (mfg_data && *mfg_data) r.mfgData = scanSafe(mfg_data, 510);
+    if (services && *services) r.services = scanSafe(services, 240);
+    if (service_data && *service_data) r.serviceData = scanSafe(service_data, 240);
+    if (payload && payload_len > 0) {
+        const size_t pn = (size_t)(payload_len > 255 ? 255 : payload_len);
+        const std::string hx = scanHex(payload, pn);
+        if (r.payloadSet.insert(hx).second && r.payloads.size() < 4) r.payloads.push_back(hx);
+    }
+    if (std::isfinite(lat) && std::isfinite(lon) && std::isfinite(acc) &&
+        acc > 0.0 && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
+        const std::string ls = scanCoord(lat), os = scanCoord(lon), as = scanAcc(acc);
+        if (r.lat.empty()) {
+            r.lat = ls;
+            r.lon = os;
+            r.acc = as;
+        }
+        r.lastLat = ls;
+        r.lastLon = os;
+        r.lastAcc = as;
+    }
+    g_scan.totalAdverts++;
+    if (epoch_sec > g_scan.updated) g_scan.updated = epoch_sec;
+    g_scan.dirty = true;
+    // A snapshot about every 3 s (and always at the end), so the file on disk
+    // is never far behind a running scan.
+    if (epoch_sec - g_scan.lastWrite >= 3) scanWrite();
+    return 1;
+}
+
+int sqw_ios_scan_end(long long epoch_sec, const char* reason) {
+    if (!g_scan.active) return 0;
+    g_scan.active = false;
+    long long ended = epoch_sec;
+    if (ended < g_scan.updated) ended = g_scan.updated;
+    if (ended < g_scan.started) ended = g_scan.started;
+    g_scan.ended = ended;
+    g_scan.updated = ended;
+    g_scan.reason = scanSafe(reason && *reason ? reason : "stopped", 24);
+    scanWrite();
+    return 1;
+}
+
+const char* sqw_ios_scan_file(void) {
+    return g_scan.file.empty() ? "" : g_scan.file.c_str();
 }
 
 }   // extern "C"

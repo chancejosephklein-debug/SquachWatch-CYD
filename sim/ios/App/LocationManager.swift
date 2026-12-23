@@ -16,6 +16,9 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     // Last valid fix, for lookups on the Signals tab (Wi-Fi database search).
     @Published private(set) var latitude: Double?
     @Published private(set) var longitude: Double?
+    // Latest fix for the BLE scan log, or nil without permission or before the
+    // first fix. Read by BleManager while it notes an advert.
+    private(set) var scanFix: (lat: Double, lon: Double, acc: Double)?
 
     private let manager = CLLocationManager()
     private var refreshTimer: Timer?
@@ -62,6 +65,7 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         accuracyText = "—"
         latitude = nil
         longitude = nil
+        scanFix = nil
         manager.stopUpdatingLocation()
     }
 
@@ -109,6 +113,7 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         let acc = loc.horizontalAccuracy
         let epoch = Int64(loc.timestamp.timeIntervalSince1970)
         lastFix = (lat, lon, acc, epoch)
+        scanFix = (lat, lon, acc)
         fixAvailable = true
         latitude = lat
         longitude = lon

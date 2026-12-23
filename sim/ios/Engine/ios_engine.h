@@ -79,14 +79,64 @@ const char* sqw_ios_detect_info(const char* type, const char* vendor, const char
 // hides the real Bluetooth address, so the MAC OUI table is not used.
 // Returns JSON:
 //   {"type":"FLOCK","title":"FLOCK BLE","vendor":"Flock-BLE",
-//    "conf":"HIGH CONF","hint":"(iPhone?)","cat":"PHONES"}
+//    "conf":"HIGH CONF","mfg":"0x09C8","mfgName":"Flock Safety",
+//    "hint":"(iPhone?)","cat":"PHONES"}
 // type, title, vendor and conf are empty when nothing matched (title is the
 // device page heading: FLOCK BLE, FLOCK POWER, RAY-BAN META, HC-05 MODULE...).
+// mfg is the manufacturer company ID the advert carried ("0x004C") and mfgName
+// the firmware's name for it ("Apple"), both empty when the advert has no
+// manufacturer data; mfgName is also empty for an ID not in the table.
 // hint and cat are the raw-scan guess from the advert's shape (rawBleKindOf):
 // "(iPhone?)" / "(Android?)" / "(audio?)" ... and PHONES / AUDIO / TVS / MICS /
 // BEDS / WEARABLE / COMPUTERS / TOYS / HOME / CARS / OTHER; both empty when the
 // advert gives no clue. Never null.
 const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
+
+// ---- Scan sessions: every advert the phone hears, in one CSV per scan ------
+// A scan session starts when CoreBluetooth scanning starts (app start, resume
+// from pause, return to the foreground) and ends on pause, background or
+// Bluetooth off. Each session is one CSV file in <log_dir>/Scans named
+// scan-YYYYMMDD-HHMMSS.csv (local start time; -2, -3... when that name is
+// taken). Every device heard in the session gets one row; the file is rewritten
+// about every 3 s while adverts arrive and once more at the end, so a scan cut
+// short by the app closing keeps its last snapshot. Every advert counts, not
+// only detections: phones, TVs and other unmatched devices are rows too.
+//
+//   sqw_ios_scan_begin(epoch_sec)  start a session; 1 ok, 0 if one is active
+//   sqw_ios_scan_note(...)         one advert heard; 1 noted, 0 if no session
+//   sqw_ios_scan_end(epoch, why)   end and write the final file; 1 ok, 0 if no
+//                                  session is active
+//   sqw_ios_scan_file()            path of the active or last session file
+//
+// File layout: comment lines "# key,value" (format, app, started,
+// started_local, ended, duration_s, end_reason, updated, adverts, devices,
+// categories, note), one column header line, then one row per device:
+//   first_seen,last_seen,seconds,adverts,best_rssi,last_rssi,category,type,
+//   vendor,conf,heading,name,id,hint,kind,connectable,tx,mfg_id,mfg_name,
+//   mfg_data,services,service_data,payloads,payload_count,lat,lon,acc,
+//   last_lat,last_lon,last_acc
+// Times are UTC (YYYY-MM-DDTHH:MM:SSZ). payloads holds up to 4 distinct AD
+// payloads as hex joined with ';' (payload_count is the total distinct count);
+// commas and control characters in text fields are written as dots so columns
+// never shift.
+//
+// id is the printable app pseudonym (iOS gives no Bluetooth address). rssi is
+// in dBm. tx is the advert's TX power in dBm, or 128 when the advert gave none.
+// lat/lon/acc are the phone's position at the first advert heard with a fix;
+// last_lat/last_lon/last_acc at the latest. Empty when there was no fix.
+// type, vendor, conf, heading are the firmware match (empty for an unmatched
+// device); category is the app's group label (FLOCK, AXON, Phones, Audio...).
+int sqw_ios_scan_begin(long long epoch_sec);
+int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int rssi,
+                      const char* category, const char* type, const char* vendor,
+                      const char* conf, const char* heading, const char* hint,
+                      const char* kind, int connectable, int tx,
+                      const char* mfg_id, const char* mfg_name, const char* mfg_data,
+                      const char* services, const char* service_data,
+                      const uint8_t* payload, int payload_len,
+                      double lat, double lon, double acc);
+int sqw_ios_scan_end(long long epoch_sec, const char* reason);
+const char* sqw_ios_scan_file(void);
 
 // Called with each piece of firmware Serial output (text is NUL-terminated).
 // Pass NULL to remove the sink. The host test uses this to check log capture;

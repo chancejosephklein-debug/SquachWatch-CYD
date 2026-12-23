@@ -317,6 +317,11 @@ final class DetectionLogStore: ObservableObject {
         timeZoneFormatter.string(from: date)
     }
 
+    // The local clock time with seconds ("10:21:05 AM"), for time ranges.
+    static func clockTime(_ date: Date) -> String {
+        clockFormatter.string(from: date)
+    }
+
     // The same moment in UTC: "2026-12-23 18:21:05 UTC".
     static func utcText(_ date: Date) -> String {
         utcFormatter.string(from: date)
