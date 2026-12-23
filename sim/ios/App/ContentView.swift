@@ -725,7 +725,7 @@ struct ContentView: View {
                 .padding(.horizontal, 4)
             Panel {
                 DotRow(
-                    color: wifiLookup.isLoading ? Theme.amber : (wifiLookup.totalCount > 0 ? Theme.mint : Theme.textTertiary),
+                    color: wifiLookup.isLoading || wifiLookup.errorText != nil ? Theme.amber : (wifiLookup.totalCount > 0 ? Theme.mint : Theme.textTertiary),
                     title: "Look up networks near me",
                     subtitle: wifiLookup.statusText
                 ) {
@@ -764,7 +764,7 @@ struct ContentView: View {
                 RowDivider()
                 DisclosureGroup(isExpanded: $showWifiKey) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("WiGLE is the largest public wardriving database. A free account gives an API name and token at wigle.net/account. Both stay on this iPhone and go only to WiGLE.")
+                        Text("WiGLE is the largest public wardriving database. A free account gives an API name and token at wigle.net/account. Both stay on this iPhone and go only to WiGLE. A free account has a small daily query limit, so press Look Up only when you need it.")
                             .font(.footnote)
                             .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)

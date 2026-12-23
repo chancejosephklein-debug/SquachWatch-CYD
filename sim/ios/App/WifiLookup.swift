@@ -193,7 +193,12 @@ final class WifiLookupManager: ObservableObject {
             self.errorText = result.notes.isEmpty ? nil : result.notes.joined(separator: " ")
             let whereText = WifiLookupManager.radiusText(radius)
             if sorted.isEmpty {
-                if result.reachable == 0 {
+                // A database error is the reason the list is empty, so say it
+                // in the status line itself, not only under a list that is
+                // not there.
+                if !result.notes.isEmpty {
+                    self.statusText = result.notes.joined(separator: " ")
+                } else if result.reachable == 0 {
                     self.statusText = "No database could be reached. Check the internet connection and try again."
                 } else {
                     self.statusText = "No networks recorded within \(whereText) in the public databases."
@@ -298,7 +303,14 @@ final class WifiLookupManager: ObservableObject {
                 return
             }
             if status == 429 {
-                done([], "WiGLE daily limit reached. Try again tomorrow.")
+                // WiGLE answers a spent free quota with HTTP 429 and the
+                // message "too many queries today".
+                let message = WifiLookupManager.text((json as? [String: Any])?["message"]).lowercased()
+                if message.contains("today") || message.contains("daily") || message.contains("quota") {
+                    done([], "WiGLE daily query limit reached. WiGLE allows a limited number of queries a day; try again later.")
+                } else {
+                    done([], "WiGLE is busy (HTTP 429). Try again in a minute.")
+                }
                 return
             }
             if status == 0 {
