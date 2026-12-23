@@ -5,6 +5,7 @@
 // BLE input, demo catalog, CSV log) can be checked on Windows/Linux. The
 // Swift/CoreBluetooth/Xcode layer still needs a Mac to build.
 #include "ios_engine.h"
+#include "settings.h"
 
 #include <cstdio>
 #include <cstring>
@@ -61,6 +62,13 @@ int main(int argc, char** argv) {
         !contains(g_logText, "starting Bluetooth")) {
         std::fprintf(stderr, "log sink missing expected firmware lines (%zu chars)\n",
                      g_logText.size());
+        return 1;
+    }
+    // The phone build turns every detection type on at boot, including the
+    // two (IBEACON, LISTENER) that ship off in the firmware's type filter.
+    if (!Settings::typeEnabled(DetectionType::IBEACON) ||
+        !Settings::typeEnabled(DetectionType::LISTENER)) {
+        std::fprintf(stderr, "boot did not enable every detection type\n");
         return 1;
     }
     const std::string before = sqw_ios_state();
@@ -398,6 +406,105 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "plain advert label wrong: %s\n", r.c_str());
             return 1;
         }
+    }
+    // ---- Label parity: the same advert through the real engine writes a CSV
+    // row whose type and vendor label match sqw_ios_classify_ble() ------------
+    {
+        auto ad = [](std::vector<uint8_t>& v, uint8_t type, std::vector<uint8_t> data) {
+            v.push_back((uint8_t)(data.size() + 1));
+            v.push_back(type);
+            v.insert(v.end(), data.begin(), data.end());
+        };
+        auto jsonField = [](const std::string& json, const char* key) -> std::string {
+            const std::string pat = std::string("\"") + key + "\":\"";
+            const size_t p = json.find(pat);
+            if (p == std::string::npos) return "";
+            const size_t a = p + pat.size();
+            const size_t b = json.find('"', a);
+            return b == std::string::npos ? "" : json.substr(a, b - a);
+        };
+        auto csvField = [](const std::string& row, int idx) -> std::string {
+            size_t a = 0;
+            for (int i = 0; i < idx; i++) {
+                const size_t c = row.find(',', a);
+                if (c == std::string::npos) return "";
+                a = c + 1;
+            }
+            const size_t b = row.find(',', a);
+            return row.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        };
+        auto parity = [&](const std::vector<uint8_t>& payload, uint8_t tag,
+                          const char* expectType, const char* expectVendor) -> bool {
+            const uint8_t addr[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, tag };
+            if (!sqw_ios_feed_ble(addr, 1, -55, 0x00, payload.data(), (int)payload.size())) {
+                std::fprintf(stderr, "parity: feed rejected for %s\n", expectType);
+                return false;
+            }
+            for (int i = 0; i < 4; i++) sqw_ios_tick();
+            char mac[18];
+            snprintf(mac, sizeof mac, "%02X:%02X:%02X:%02X:%02X:%02X",
+                     addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+            const std::string csv = readLogs(logs);
+            if (!expectType) {
+                if (!rowWith(csv, mac).empty()) {
+                    std::fprintf(stderr, "parity: unexpected CSV row for plain advert %s\n", mac);
+                    return false;
+                }
+                return true;
+            }
+            const std::string needle = std::string(",") + expectType + ",-55," + mac + ",";
+            const std::string row = rowWith(csv, needle.c_str());
+            if (row.empty()) {
+                std::fprintf(stderr, "parity: no CSV row for %s (%s)\n", expectType, mac);
+                return false;
+            }
+            const std::string json(sqw_ios_classify_ble(payload.data(), (int)payload.size()));
+            const std::string type = jsonField(json, "type");
+            const std::string vendor = jsonField(json, "vendor");
+            const std::string rowType = csvField(row, 1);
+            const std::string rowVendor = csvField(row, 5);
+            if (type != expectType || vendor != expectVendor ||
+                rowType != expectType || rowVendor != expectVendor) {
+                std::fprintf(stderr,
+                             "parity mismatch for %s: classifier %s/%s, CSV %s/%s (%s)\n",
+                             expectType, type.c_str(), vendor.c_str(), rowType.c_str(),
+                             rowVendor.c_str(), row.c_str());
+                return false;
+            }
+            return true;
+        };
+        std::vector<uint8_t> p;
+        ad(p, 0x01, {0x06});
+        ad(p, 0xFF, {0xC8, 0x09, 0x00, 0x01, 0x02});
+        if (!parity(p, 0xC2, "FLOCK", "Flock-BLE")) return 1;
+        p.clear();
+        ad(p, 0x01, {0x06});
+        ad(p, 0x03, {0x5F, 0xFD});
+        if (!parity(p, 0xC3, "META", "RayBanMeta")) return 1;
+        p.clear();
+        ad(p, 0x01, {0x06});
+        std::vector<uint8_t> bwc(16, 0);
+        memcpy(bwc.data(), "ECIVEDCWB", 9);
+        ad(p, 0x07, bwc);
+        if (!parity(p, 0xC4, "AXON", "Axon-BWC")) return 1;
+        p.clear();
+        ad(p, 0x01, {0x06});
+        std::string hc = "HC-05";
+        ad(p, 0x09, std::vector<uint8_t>(hc.begin(), hc.end()));
+        if (!parity(p, 0xC5, "SKIMMER", "BLE")) return 1;
+        p.clear();
+        ad(p, 0x01, {0x06});
+        ad(p, 0x16, {0xED, 0xFE, 0x00, 0x00});   // Tile service data 0xFEED
+        if (!parity(p, 0xC6, "TILE", "Tile")) return 1;
+        p.clear();
+        ad(p, 0x01, {0x06});
+        ad(p, 0x16, {0xAA, 0xFE, 0x40, 0x01, 0x02});   // Find Hub frame 0x40
+        if (!parity(p, 0xC7, "GOOGLE_TAG", "FindHub")) return 1;
+        // An unnamed iPhone (Apple Nearby Info) is not a detection: label only.
+        p.clear();
+        ad(p, 0x01, {0x06});
+        ad(p, 0xFF, {0x4C, 0x00, 0x10, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00});
+        if (!parity(p, 0xC8, nullptr, nullptr)) return 1;
     }
     std::printf("IOS_ENGINE_OK state=%s log_dir=%s csv_bytes=%zu fw_log_bytes=%zu\n",
                 sqw_ios_state(), sqw_ios_log_dir(), all.size(), g_logText.size());

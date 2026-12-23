@@ -151,7 +151,7 @@ struct ContentView: View {
             ensureSelectedProfile()
             let active = scenePhase == .active
             ble.handleScenePhase(active: active, background: scenePhase == .background)
-            if active { location.start() } else { location.stop() }
+            if active { location.start() } else if scenePhase == .background { location.stop() }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -159,9 +159,12 @@ struct ContentView: View {
             location.stop()
         }
         .onChange(of: scenePhase) { phase in
-            let active = phase == .active
-            ble.handleScenePhase(active: active, background: phase == .background)
-            if active { location.start() } else { location.stop() }
+            // Only the background stops the radios; the short inactive state
+            // (Control Center, a system alert, the app switcher) keeps both
+            // scanning and location running, so a catch there still has
+            // coordinates.
+            ble.handleScenePhase(active: phase == .active, background: phase == .background)
+            if phase == .background { location.stop() } else if phase == .active { location.start() }
         }
         .onChange(of: selectedTab) { _ in
             rssiFocused = false
@@ -611,12 +614,12 @@ struct ContentView: View {
                     }
                 }
             }
-            Text("A mint label (FLOCK, AXON, META, SKIMMER, AIRTAG and the rest) means the advert matched the firmware's own device tables, the same match a Log tab row gets; the text beside it is the device page heading. Phones and the other kinds (Phones, Audio, Wearables...) come from the device name and the shape of its advert. Typed devices stay at the top of the list.")
+            Text("Mint labels (FLOCK, AXON, META, SKIMMER, AIRTAG...) come from the firmware's own device lists, the same labels the Log tab uses; the text beside one is the device page heading. Phones and the other kinds come from the device name and the shape of its advert.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Scanning runs on every tab while Squatcher is open, and the screen stays on. Keep Squatcher in front while you drive: iOS stops Bluetooth scans when the app goes to the background.")
+            Text("Scanning runs on every tab while Squatcher is open, and the screen stays on. Keep Squatcher in front while you drive: iOS stops Bluetooth scans in the background.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)

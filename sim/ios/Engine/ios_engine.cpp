@@ -222,6 +222,14 @@ void sqw_ios_boot(void) {
     // The Look tab lets the player wear anything from the start, quietly (no
     // unlock party on every launch).
     Squachy::allowAllOutfits();
+    // Every type in the catalogue is picked up on the phone. IBEACON and
+    // LISTENER ship off in the firmware's type filter (they would flood the
+    // watch's alert screen); the iPhone is used as a field scanner, so a
+    // match in either is logged and alerted like the rest.
+    for (uint8_t i = 0; i < CATALOGUE_N; i++) {
+        const DetectionType t = catalogueAt(i);
+        if (!Settings::typeEnabled(t)) Settings::toggleType(t);
+    }
     booted = true;
     captureFrame();
 }

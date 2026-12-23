@@ -70,8 +70,8 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
     case listener = "LISTENER"
     case ibeacon = "IBEACON"
     case airtag = "AIRTAG"
-    case samsungTag = "SAMSUNG"
-    case googleTag = "GOOGLE"
+    case samsungTag = "SAMSUNG_TAG"
+    case googleTag = "GOOGLE_TAG"
     case tile = "TILE"
     case phones = "Phones"
     case audio = "Audio"
@@ -88,8 +88,8 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    // The vendor label a matched device shows beside its type code when the
-    // device page heading adds nothing, or nil for the kinds.
+    // The label for a type code from sqw_ios_classify_ble(), or nil for a
+    // code that is not a BLE-matchable detection type.
     init?(typeCode: String) {
         switch typeCode {
         case "FLOCK": self = .flock
@@ -158,9 +158,9 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
         (.phones, ["iphone", "galaxy", "pixel", "android", "phone", "oneplus", "xiaomi", "redmi", "motorola", "moto", "huawei", "oppo", "vivo", "samsung"]),
     ]
 
-    // Name first (whole words), then the advert-shape category from
+    // Name first (whole words), then the advert-shape hint and category from
     // sqw_ios_classify_ble() when the name said nothing.
-    static func classify(_ name: String, kindCategory: String = "", hasAppleFindMy: Bool = false) -> DeviceCategory {
+    static func classify(_ name: String, hint: String = "", kindCategory: String = "", hasAppleFindMy: Bool = false) -> DeviceCategory {
         if hasAppleFindMy { return .trackers }
         let tokens = name.lowercased()
             .split { !($0.isLetter || $0.isNumber) }
@@ -175,6 +175,10 @@ enum DeviceCategory: String, CaseIterable, Identifiable {
                 }
             }
         }
+        // Samsung's company ID covers Galaxy phones, Buds, tags and TVs; the
+        // raw scan calls it "(Samsung?)". A device named Buds or TV was
+        // already sorted by its name above, so what is left is a phone.
+        if hint == "(Samsung?)" { return .phones }
         switch kindCategory {
         case "PHONES": return .phones
         case "AUDIO": return .audio
@@ -485,13 +489,16 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             info = BleClassifier.classify(payload)
             advertCache[id] = (payload, info)
         }
+        // A match, once found, is kept: a later advert without the field that
+        // matched does not take the label away.
         if let match = info.match { device.match = match }
-        device.hint = info.hint
+        if device.match == nil { device.hint = info.hint }
         if let match = device.match, let cat = DeviceCategory(typeCode: match.type) {
             device.category = cat
         } else {
             device.category = DeviceCategory.classify(
                 device.name,
+                hint: info.hint,
                 kindCategory: info.kindCategory,
                 hasAppleFindMy: findMy
             )
