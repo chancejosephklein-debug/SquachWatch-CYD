@@ -4,7 +4,7 @@ import SwiftUI
 
 // One parsed row of a squachwatch-YYYYMMDD.log file. Column order comes from
 // src/sd_row.cpp: when,type,rssi,mac,channel,vendor,name,lat,lon,acc.
-struct DetectionEntry: Identifiable {
+struct DetectionEntry: Identifiable, Equatable {
     let id: Int
     let timeText: String
     let type: String

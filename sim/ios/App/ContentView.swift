@@ -6,7 +6,8 @@ import UIKit
 //   Log     - detections from the firmware CSV log, newest first
 //   Look    - the character, his outfit and the holiday overlay
 //   Tester  - demo triggers that fake detections without a nearby device
-//   Signals - nearby BLE devices by category, location, and the local network
+//   Signals - nearby BLE devices by category, location, the local network, and
+//             nearby Wi-Fi networks from public wardriving databases
 // The engine, BLE scanner, location manager, local network manager and log
 // reader live here, above the tabs, so they keep running while the user moves
 // between tabs.
@@ -24,12 +25,26 @@ private struct CatalogGroup: Identifiable {
     var id: String { type }
 }
 
+// Log tab filter chip data: one type code from the newest log and its count.
+private struct LogTypeCount: Identifiable {
+    let type: String
+    let count: Int
+    var id: String { type }
+}
+
+// The device whose detail card is open (by private ID, so the card keeps
+// reading live updates from BleManager while it is open).
+private struct DevicePick: Identifiable {
+    let id: String
+}
+
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var engine: EngineController
     @StateObject private var ble: BleManager
     @StateObject private var location: LocationManager
     @StateObject private var localNet: LocalNetworkManager
+    @StateObject private var wifiLookup: WifiLookupManager
     @StateObject private var log: DetectionLogStore
     // Demo profiles in catalog order, one group per detection type, for the
     // Tester submenus.
@@ -42,9 +57,18 @@ struct ContentView: View {
     @AppStorage("lookChar") private var lookChar: Int = 0
     @AppStorage("lookOutfit") private var lookOutfit: Int = 22
     @AppStorage("lookSeasonal") private var lookSeasonal: Bool = true
+    // Wi-Fi database lookup (Signals tab): the free WiGLE API name and token
+    // stay in this app's settings on the phone.
+    @AppStorage("wigleName") private var wigleName: String = ""
+    @AppStorage("wigleToken") private var wigleToken: String = ""
     @State private var selectedTab: AppTab = .watch
     @State private var bleCategory: DeviceCategory? = nil
     @State private var isFullScreen = false
+    @State private var logFilter: String? = nil
+    @State private var selectedDevice: DevicePick? = nil
+    @State private var wifiRadius: Double = 300
+    @State private var showWifiKey = false
+    @State private var showAllWifi = false
     @FocusState private var rssiFocused: Bool
 
     init() {
@@ -61,6 +85,7 @@ struct ContentView: View {
         _ble = StateObject(wrappedValue: ble)
         _location = StateObject(wrappedValue: location)
         _localNet = StateObject(wrappedValue: LocalNetworkManager())
+        _wifiLookup = StateObject(wrappedValue: WifiLookupManager())
         _log = StateObject(wrappedValue: DetectionLogStore())
         var order: [String] = []
         var byType: [String: [DemoProfile]] = [:]
@@ -131,6 +156,9 @@ struct ContentView: View {
         .onChange(of: selectedTab) { _ in
             rssiFocused = false
         }
+        .sheet(item: $selectedDevice) { pick in
+            deviceDetail(for: pick)
+        }
     }
 
     // MARK: Pages
@@ -154,10 +182,28 @@ struct ContentView: View {
         let width = min(max(1, safe.size.width - 32), 500)
         let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
         return page {
-            PageHeader(title: "Squatcher") {
+            HStack(alignment: .center, spacing: 10) {
+                Image("EyeMark")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Theme.hairline, lineWidth: 1)
+                    )
+                    .accessibilityHidden(true)
+                Text("Squatcher")
+                    .font(.system(size: 30, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
                 StatusChip(text: displayState, color: stateColor)
                     .accessibilityLabel("Firmware screen: \(displayState)")
             }
+            .padding(.top, 2)
             display(width: width, canvasMaxHeight: canvasMaxHeight)
             Panel {
                 HStack(spacing: 0) {
@@ -202,10 +248,19 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
+                logFilterBar
                 Panel {
-                    ForEach(log.entries.indices, id: \.self) { index in
-                        if index > 0 { RowDivider() }
-                        LogRow(entry: log.entries[index])
+                    if filteredLog.isEmpty {
+                        Text("No rows of this type in the newest log.")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textSecondary)
+                            .padding(Metrics.rowPadding)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ForEach(Array(filteredLog.enumerated()), id: \.element.id) { item in
+                            if item.offset > 0 { RowDivider() }
+                            LogRow(entry: item.element)
+                        }
                     }
                 }
                 if log.isTrimmed {
@@ -217,6 +272,62 @@ struct ContentView: View {
             }
         }
         .refreshable { log.refresh() }
+        .onChange(of: log.entries) { entries in
+            // The log can switch to a new day's file while a filter is on.
+            if let filter = logFilter, !entries.contains(where: { $0.type == filter }) {
+                logFilter = nil
+            }
+        }
+    }
+
+    private var logTypeCounts: [LogTypeCount] {
+        var counts: [String: Int] = [:]
+        for entry in log.entries { counts[entry.type, default: 0] += 1 }
+        return counts
+            .map { LogTypeCount(type: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type < $1.type }
+    }
+
+    private var filteredLog: [DetectionEntry] {
+        guard let filter = logFilter else { return log.entries }
+        return log.entries.filter { $0.type == filter }
+    }
+
+    private var logFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip(title: "All", count: log.entries.count, selected: logFilter == nil) {
+                    logFilter = nil
+                }
+                ForEach(logTypeCounts) { item in
+                    filterChip(title: item.type, count: item.count, selected: logFilter == item.type) {
+                        logFilter = (logFilter == item.type) ? nil : item.type
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .accessibilityLabel("Filter detections by type")
+    }
+
+    private func filterChip(title: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.caption.weight(.bold))
+                Text("\(count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .opacity(0.75)
+            }
+            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
+            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(count) rows")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private var testerPage: some View {
@@ -470,30 +581,71 @@ struct ContentView: View {
     }
 
     private func deviceRow(_ device: BleDevice) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: device.category.symbol)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.mint)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(device.name.isEmpty ? "Unnamed device" : device.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(device.name.isEmpty ? Theme.textSecondary : .white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text("\(device.category.rawValue) · \(device.id)")
-                    .font(.caption2.monospaced())
+        Button {
+            selectedDevice = DevicePick(id: device.id)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: device.category.symbol)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.mint)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(device.name.isEmpty ? "Unnamed device" : device.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(device.name.isEmpty ? Theme.textSecondary : .white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if device.firstSeen.timeIntervalSinceNow > -30 {
+                            Text("NEW")
+                                .font(.system(size: 9, weight: .heavy))
+                                .foregroundColor(Color(red: 0.04, green: 0.09, blue: 0.08))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Theme.mint, in: Capsule())
+                        }
+                        if ble.trackedId == device.id {
+                            Image(systemName: "bell.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(Theme.amber)
+                                .accessibilityLabel("Tracked")
+                        }
+                    }
+                    Text("\(device.category.rawValue) · \(device.id)")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(Theme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 6)
+                Text("\(device.rssi)")
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
                     .foregroundColor(Theme.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
             }
-            Spacer(minLength: 6)
-            Text("\(device.rssi)")
-                .font(.footnote.weight(.semibold).monospacedDigit())
-                .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(device.name.isEmpty ? "Unnamed device" : device.name), \(device.category.rawValue), \(device.rssi) dBm")
+        .accessibilityHint("Shows signal history and tracking.")
+    }
+
+    @ViewBuilder
+    private func deviceDetail(for pick: DevicePick) -> some View {
+        if let device = ble.devices.first(where: { $0.id == pick.id }) {
+            DeviceDetailView(
+                device: device,
+                tracked: ble.trackedId == device.id,
+                onTrack: { ble.toggleTrack(device.id) },
+                onClose: { selectedDevice = nil }
+            )
+        } else {
+            DeviceLostView(onClose: { selectedDevice = nil })
+        }
     }
 
     // MARK: Wi-Fi and local network (Signals page)
@@ -541,12 +693,251 @@ struct ContentView: View {
                     }
                 }
             }
-            Text("iPhone does not let apps list nearby Wi-Fi networks. Squatcher shows the network you are on and the devices that answer on it (Bonjour). The watch's own Wi-Fi scan needs the PC or CYD build.")
+            Text("iPhone does not let apps scan the Wi-Fi radio. Above: the network you are on, and the devices that answer Bonjour on it.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
                 .fixedSize(horizontal: false, vertical: true)
+            nearbyWifiPanel
         }
+    }
+
+    // The honest workaround for the iOS Wi-Fi limit: look the location up in
+    // public wardriving databases. Not a live scan, and the text says so.
+
+    private var wigleKeySet: Bool {
+        !wigleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !wigleToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var visibleWifiNetworks: [NearbyNetwork] {
+        if showAllWifi || wifiLookup.networks.count <= WifiLookupManager.collapsedShown {
+            return wifiLookup.networks
+        }
+        return Array(wifiLookup.networks.prefix(WifiLookupManager.collapsedShown))
+    }
+
+    private var nearbyWifiPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Nearby Wi-Fi · public database")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 4)
+            Panel {
+                DotRow(
+                    color: wifiLookup.isLoading ? Theme.amber : (wifiLookup.totalCount > 0 ? Theme.mint : Theme.textTertiary),
+                    title: "Look up networks near me",
+                    subtitle: wifiLookup.statusText
+                ) {
+                    if wifiLookup.isLoading {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(Theme.mint)
+                            .frame(width: 64, height: 32)
+                    } else {
+                        SmallButton(
+                            title: wifiLookup.hasSearched ? "Again" : "Look Up",
+                            systemImage: "wifi",
+                            tint: Theme.mint
+                        ) {
+                            lookupWifi()
+                        }
+                        .disabled(location.latitude == nil)
+                        .opacity(location.latitude == nil ? 0.4 : 1)
+                        .accessibilityLabel("Look up nearby Wi-Fi networks in public databases")
+                    }
+                }
+                RowDivider()
+                HStack(spacing: 10) {
+                    Text("Radius")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(Theme.textSecondary)
+                    Picker("Radius", selection: $wifiRadius) {
+                        Text("100 m").tag(100.0)
+                        Text("300 m").tag(300.0)
+                        Text("1 km").tag(1000.0)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.vertical, 10)
+                RowDivider()
+                DisclosureGroup(isExpanded: $showWifiKey) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("WiGLE is the largest public wardriving database. A free account gives an API name and token at wigle.net/account. Both stay on this iPhone and go only to WiGLE.")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        TextField("API name", text: $wigleName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.footnote.monospaced())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 38)
+                            .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(Theme.hairline, lineWidth: 1)
+                            )
+                            .accessibilityLabel("WiGLE API name")
+                        SecureField("API token", text: $wigleToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.footnote.monospaced())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 38)
+                            .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(Theme.hairline, lineWidth: 1)
+                            )
+                            .accessibilityLabel("WiGLE API token")
+                        Link(destination: URL(string: "https://wigle.net/account")!) {
+                            Label("Open wigle.net/account for a free key", systemImage: "safari.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(Theme.sky)
+                        }
+                    }
+                    .padding(.top, 8)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "key.fill")
+                            .font(.caption.weight(.semibold))
+                        Text(wigleKeySet ? "WiGLE key set" : "WiGLE key (free, optional)")
+                            .font(.footnote.weight(.semibold))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundColor(wigleKeySet ? Theme.mint : Theme.textSecondary)
+                }
+                .tint(Theme.textTertiary)
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.vertical, 12)
+            }
+            if wifiLookup.hasSearched && !wifiLookup.networks.isEmpty {
+                wifiResultsPanel
+            }
+            wifiFootnote
+        }
+    }
+
+    private var wifiResultsPanel: some View {
+        Panel {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(wifiLookup.totalCount) recorded \(wifiLookup.totalCount == 1 ? "network" : "networks")")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Text(wifiSummaryText)
+                        .font(.caption)
+                        .foregroundColor(wifiLookup.openTotal > 0 ? Theme.amber : Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                if wifiLookup.networks.count > WifiLookupManager.collapsedShown || showAllWifi {
+                    SmallButton(
+                        title: showAllWifi ? "Less" : "All \(wifiLookup.networks.count)",
+                        systemImage: showAllWifi ? "chevron.up" : "chevron.down",
+                        tint: Theme.sky
+                    ) {
+                        showAllWifi.toggle()
+                    }
+                    .accessibilityLabel(showAllWifi ? "Show fewer networks" : "Show all \(wifiLookup.networks.count) networks")
+                }
+            }
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.vertical, 10)
+            ForEach(visibleWifiNetworks) { net in
+                RowDivider()
+                wifiNetworkRow(net)
+            }
+            if let error = wifiLookup.errorText {
+                RowDivider()
+                Text(error)
+                    .font(.footnote)
+                    .foregroundColor(Theme.amber)
+                    .padding(.horizontal, Metrics.rowPadding)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var wifiSummaryText: String {
+        var parts: [String] = [
+            "\(wifiLookup.openTotal) open",
+            "\(wifiLookup.weakTotal) weak (open or WEP)",
+        ]
+        if !wifiLookup.sourcesText.isEmpty { parts.append("from \(wifiLookup.sourcesText)") }
+        if wifiLookup.totalCount > wifiLookup.networks.count {
+            parts.append("nearest \(wifiLookup.networks.count) shown")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func wifiNetworkRow(_ net: NearbyNetwork) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: net.security.isOpen ? "lock.open.fill" : "lock.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(net.security.isOpen ? Theme.amber : (net.security == .wep ? Theme.coral : Theme.mint))
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(net.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(net.ssid.isEmpty ? Theme.textSecondary : .white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(wifiSubtitle(net))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(net.security.isWeak ? Theme.amber : Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(WifiLookupManager.distanceText(net.distance))
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundColor(.white)
+                if !WifiLookupManager.seenText(net.lastSeen).isEmpty {
+                    Text("seen \(WifiLookupManager.seenText(net.lastSeen))")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textTertiary)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func wifiSubtitle(_ net: NearbyNetwork) -> String {
+        var parts = [net.security.rawValue]
+        if net.channel > 0 { parts.append("ch \(net.channel)") }
+        if let rssi = net.bestRssi { parts.append("best \(rssi) dBm") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var wifiFootnote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("These names come from public wardriving databases, not from this iPhone's radio: they are networks that were recorded near here before. iOS does not let apps scan Wi-Fi. The only live scanner on iPhone is inside Apple's AirPort Utility, if you already have it (Settings › Apps › AirPort Utility › Wi-Fi Scanner).")
+                .font(.footnote)
+                .foregroundColor(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !wigleKeySet && wifiLookup.hasSearched && wifiLookup.totalCount == 0 && wifiLookup.errorText == nil {
+                Text("No WiGLE key yet. WiGLE has far more coverage than the two keyless databases. Tap WiGLE key above to add a free key.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func lookupWifi() {
+        rssiFocused = false
+        guard let lat = location.latitude, let lon = location.longitude else { return }
+        showAllWifi = false
+        wifiLookup.lookup(lat: lat, lon: lon, radius: wifiRadius, wigleName: wigleName, wigleToken: wigleToken)
     }
 
     // MARK: Watch page

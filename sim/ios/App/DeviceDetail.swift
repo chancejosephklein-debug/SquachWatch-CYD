@@ -1,0 +1,207 @@
+import SwiftUI
+
+// Detail card for one nearby Bluetooth device: live and best signal, first
+// seen, a short signal history, and Track (the iPhone vibrates when the
+// device is heard close).
+struct DeviceDetailView: View {
+    let device: BleDevice
+    let tracked: Bool
+    let onTrack: () -> Void
+    let onClose: () -> Void
+
+    private var proximityText: String {
+        if device.rssi >= -55 { return "Very close" }
+        if device.rssi >= -70 { return "Close" }
+        if device.rssi >= -85 { return "Near" }
+        return "Far"
+    }
+
+    private var proximityColor: Color {
+        if device.rssi >= -70 { return Theme.mint }
+        if device.rssi >= -85 { return Theme.amber }
+        return Theme.textSecondary
+    }
+
+    private var firstSeenText: String {
+        let seconds = max(0, Int(Date().timeIntervalSince(device.firstSeen)))
+        if seconds < 60 { return "\(seconds) s ago" }
+        return "\(seconds / 60) min ago"
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(device.name.isEmpty ? "Unnamed device" : device.name)
+                            .font(.title3.weight(.bold))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                        Text("\(device.category.rawValue) · \(device.id)")
+                            .font(.caption.monospaced())
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Panel {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(device.rssi) dBm")
+                                    .font(.system(size: 30, weight: .bold, design: .monospaced))
+                                    .foregroundColor(proximityColor)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Text(proximityText)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundColor(proximityColor)
+                            }
+                            Spacer(minLength: 8)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text("Best \(device.bestRssi) dBm")
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
+                                    .foregroundColor(.white)
+                                Text("\(device.adverts.formatted()) adverts")
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundColor(Theme.textSecondary)
+                                Text("First seen \(firstSeenText)")
+                                    .font(.footnote)
+                                    .foregroundColor(Theme.textSecondary)
+                            }
+                        }
+                        .padding(Metrics.rowPadding)
+                    }
+
+                    Panel {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Signal, last few seconds")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(Theme.textSecondary)
+                                .textCase(.uppercase)
+                                .tracking(0.6)
+                            SignalHistoryGraph(samples: device.signalHistory)
+                                .frame(height: 74)
+                            HStack {
+                                Text("weak")
+                                Spacer()
+                                Text("strong")
+                            }
+                            .font(.caption2)
+                            .foregroundColor(Theme.textTertiary)
+                        }
+                        .padding(Metrics.rowPadding)
+                    }
+
+                    Button(action: onTrack) {
+                        Label(
+                            tracked ? "Stop tracking" : "Track this device",
+                            systemImage: tracked ? "bell.slash.fill" : "bell.fill"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(tracked ? Theme.amber : Color(red: 0.04, green: 0.09, blue: 0.08))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(
+                            tracked ? Theme.amber.opacity(0.16) : Theme.mint,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tracked ? "Stop tracking this device" : "Track this device")
+
+                    Text("Track vibrates the iPhone when this device is heard at -65 dBm or stronger (about arm's length). Tracking keeps running while the app is open, also after you close this card.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(16)
+            }
+            .background(Theme.ink.ignoresSafeArea())
+            .navigationTitle("Device")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Close", action: onClose)
+                        .foregroundColor(Theme.mint)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// Shown when the picked device stops advertising and drops out of the list.
+struct DeviceLostView: View {
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 12) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundColor(Theme.textTertiary)
+                Text("Signal lost")
+                    .font(.headline.weight(.semibold))
+                    .foregroundColor(.white)
+                Text("This device is not heard any more. Move closer and it will show up in the list again.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Close", action: onClose)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(Theme.mint)
+                    .padding(.top, 4)
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.ink.ignoresSafeArea())
+            .navigationTitle("Device")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Close", action: onClose)
+                        .foregroundColor(Theme.mint)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// A line of the last RSSI samples (about the last 12 seconds) on a fixed
+// -100 to -35 dBm scale, so a taller line always means a stronger signal.
+struct SignalHistoryGraph: View {
+    let samples: [Int]
+    private let low = -100.0
+    private let high = -35.0
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = max(1, geo.size.height)
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.panelRaised)
+                if samples.count >= 2 {
+                    Path { path in
+                        for (index, rssi) in samples.enumerated() {
+                            let x = w * CGFloat(index) / CGFloat(max(1, samples.count - 1))
+                            let t = min(1.0, max(0.0, (Double(rssi) - low) / (high - low)))
+                            let y = h - h * CGFloat(t)
+                            if index == 0 {
+                                path.move(to: CGPoint(x: x, y: y))
+                            } else {
+                                path.addLine(to: CGPoint(x: x, y: y))
+                            }
+                        }
+                    }
+                    .stroke(Theme.mint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                } else {
+                    Text("Waiting for more adverts...")
+                        .font(.caption)
+                        .foregroundColor(Theme.textTertiary)
+                }
+            }
+        }
+    }
+}

@@ -13,6 +13,9 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     @Published private(set) var fixAvailable = false
     // True when iOS denied location, so the screen can offer a Settings button.
     @Published private(set) var needsSettings = false
+    // Last valid fix, for lookups on the Signals tab (Wi-Fi database search).
+    @Published private(set) var latitude: Double?
+    @Published private(set) var longitude: Double?
 
     private let manager = CLLocationManager()
     private var refreshTimer: Timer?
@@ -57,6 +60,8 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         lastFix = nil
         fixAvailable = false
         accuracyText = "—"
+        latitude = nil
+        longitude = nil
         manager.stopUpdatingLocation()
     }
 
@@ -105,6 +110,8 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         let epoch = Int64(loc.timestamp.timeIntervalSince1970)
         lastFix = (lat, lon, acc, epoch)
         fixAvailable = true
+        latitude = lat
+        longitude = lon
         sendLastFix()
         let next = String(format: "%.5f, %.5f  (±%.0f m)", lat, lon, acc)
         if next != statusText {

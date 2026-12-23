@@ -1,6 +1,7 @@
 import Foundation
 import CoreBluetooth
 import Combine
+import UIKit
 
 // A device heard in the scan, kept in a small table so the Signals tab can
 // show what is nearby under a readable name and a category.
@@ -11,6 +12,11 @@ struct BleDevice: Identifiable, Equatable {
     var rssi: Int
     var seen: Date
     var adverts: Int
+    var firstSeen: Date
+    var bestRssi: Int
+    // One RSSI sample per publish tick (0.4 s) while the device is heard,
+    // newest last, at most 30 samples (about 12 seconds). For the detail card.
+    var signalHistory: [Int]
 }
 
 // What a thing probably is, from its advertised name and advert. The same idea
@@ -97,6 +103,14 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     @Published private(set) var needsSettings = false
     // Devices heard in the last 45 seconds, strongest first.
     @Published private(set) var devices: [BleDevice] = []
+    // The device the user asked to track. The iPhone vibrates when it hears
+    // this device close (trackPulseRssi or stronger), at most every 2 s.
+    @Published private(set) var trackedId: String?
+
+    static let trackPulseRssi = -65
+    private static let trackedDefaultsKey = "trackedBleId"
+    private let trackFeedback = UINotificationFeedbackGenerator()
+    private var lastTrackPulse = Date.distantPast
 
     var onAdvertisement: (([UInt8], Int, Int, [UInt8]) -> Void)?
 
@@ -108,6 +122,8 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     override init() {
         super.init()
+        trackedId = UserDefaults.standard.string(forKey: BleManager.trackedDefaultsKey)
+        trackFeedback.prepare()
         central = CBCentralManager(
             delegate: self,
             queue: .main,
@@ -133,14 +149,37 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             adverts = advertTotal
         }
         // Drop devices not heard for 45 seconds: they have moved out of range.
-        let cutoff = Date().addingTimeInterval(-45)
-        let live = deviceTable.filter { $0.value.seen >= cutoff }
-        if live.count != deviceTable.count {
-            deviceTable = live
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-45)
+        var live: [String: BleDevice] = [:]
+        for (id, var device) in deviceTable where device.seen >= cutoff {
+            // One sample per tick while it is heard, for the signal graph.
+            if now.timeIntervalSince(device.seen) < 2.0 {
+                device.signalHistory.append(device.rssi)
+                if device.signalHistory.count > 30 {
+                    device.signalHistory.removeFirst(device.signalHistory.count - 30)
+                }
+            }
+            live[id] = device
         }
+        deviceTable = live
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
         if sorted != devices {
             devices = sorted
+        }
+    }
+
+    // Main thread only (device detail card).
+    func toggleTrack(_ id: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if trackedId == id {
+            trackedId = nil
+            UserDefaults.standard.removeObject(forKey: BleManager.trackedDefaultsKey)
+        } else {
+            trackedId = id
+            UserDefaults.standard.set(id, forKey: BleManager.trackedDefaultsKey)
+            lastTrackPulse = Date.distantPast
+            trackFeedback.prepare()
         }
     }
 
@@ -251,13 +290,27 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             if company == 0x004C && mfg[2] == 0x12 { findMy = true }
         }
         let id = addr.reversed().map { String(format: "%02X", $0) }.joined(separator: ":")
-        var device = deviceTable[id] ?? BleDevice(id: id, name: name, category: .other, rssi: rssi, seen: Date(), adverts: 0)
+        let now = Date()
+        var device = deviceTable[id] ?? BleDevice(
+            id: id, name: name, category: .other, rssi: rssi, seen: now, adverts: 0,
+            firstSeen: now, bestRssi: rssi, signalHistory: [rssi]
+        )
         if !name.isEmpty { device.name = name }
         device.rssi = rssi
-        device.seen = Date()
+        device.seen = now
         device.adverts += 1
+        device.bestRssi = max(device.bestRssi, rssi)
         device.category = DeviceCategory.classify(device.name, hasAppleFindMy: findMy)
         deviceTable[id] = device
+
+        // Track: vibrate when the chosen device is heard close, at most once
+        // every two seconds so the phone does not buzz without pause. This
+        // delegate runs on the main queue (the manager was made on .main).
+        if id == trackedId, rssi >= BleManager.trackPulseRssi, now.timeIntervalSince(lastTrackPulse) >= 2.0 {
+            lastTrackPulse = now
+            trackFeedback.notificationOccurred(.success)
+            trackFeedback.prepare()
+        }
 
         onAdvertisement?(addr, rssi, connectable ? 0x00 : 0x03, payload)
     }
