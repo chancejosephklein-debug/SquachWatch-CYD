@@ -119,6 +119,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     private var advertTotal = 0
     private var publishTimer: Timer?
     private var deviceTable: [String: BleDevice] = [:]
+    // Row order of the visible list, so rows stay put between a device
+    // arriving and leaving (see publishAdvertCount).
+    private var orderedIds: [String] = []
 
     override init() {
         super.init()
@@ -164,8 +167,19 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
         deviceTable = live
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
-        if sorted != devices {
+        // Sort by signal only when a device comes or goes. Between those
+        // moments the row order stays fixed, so rows do not jump under a
+        // finger while the list is read or tapped; RSSI values still update.
+        if Set(sorted.map { $0.id }) != Set(orderedIds) {
+            orderedIds = sorted.map { $0.id }
             devices = sorted
+        } else {
+            var byId: [String: BleDevice] = [:]
+            for device in sorted { byId[device.id] = device }
+            let next = orderedIds.compactMap { byId[$0] }
+            if next != devices {
+                devices = next
+            }
         }
     }
 

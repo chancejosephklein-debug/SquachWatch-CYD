@@ -923,7 +923,7 @@ struct ContentView: View {
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
-            if !wigleKeySet && wifiLookup.hasSearched && wifiLookup.totalCount == 0 && wifiLookup.errorText == nil {
+            if !wigleKeySet && wifiLookup.hasSearched && !wifiLookup.isLoading && wifiLookup.totalCount == 0 && wifiLookup.errorText == nil {
                 Text("No WiGLE key yet. WiGLE has far more coverage than the two keyless databases. Tap WiGLE key above to add a free key.")
                     .font(.footnote)
                     .foregroundColor(Theme.amber)

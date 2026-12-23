@@ -103,8 +103,10 @@ final class WifiLookupManager: ObservableObject {
     private var generation = 0
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 25
+        // Short, because one keyless database is down (HTTP 503) and should
+        // not hold the list back when another database has an answer.
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 20
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
