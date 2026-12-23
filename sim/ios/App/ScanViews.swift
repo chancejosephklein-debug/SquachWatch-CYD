@@ -185,7 +185,7 @@ struct ScanSessionView: View {
                     headerPanel
                     statsPanel
                     devicesSection
-                    Text("Every device this scan heard, matched or not. Tap a device for all its details. The scan file is saved in SquachWatch-Logs/Scans.")
+                    Text("Every device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device for all its details. The scan file is saved in SquachWatch-Logs/Scans.")
                         .font(.footnote)
                         .foregroundColor(Theme.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)

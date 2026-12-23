@@ -291,8 +291,10 @@ struct ContentView: View {
                 pickedLog = nil
             }
         }
-        .sheet(item: $pickedSession) { session in
-            ScanSessionView(session: session) {
+        .sheet(item: $pickedSession) { pick in
+            // Look the session up again on every redraw so a scan that is
+            // still running stays current while its sheet is open.
+            ScanSessionView(session: scanLog.sessions.first(where: { $0.name == pick.name }) ?? pick) {
                 pickedSession = nil
             }
         }

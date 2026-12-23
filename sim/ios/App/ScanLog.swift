@@ -46,7 +46,6 @@ struct ScanDevice: Identifiable, Equatable {
     var id: Int { line }
     // True when the firmware's signature tables matched the advert (FLOCK, AXON...).
     var isMatch: Bool { !type.isEmpty }
-    var badgeCategory: DeviceCategory { DeviceCategory(rawValue: category) ?? .other }
 
     // What the row is called: name, else the firmware heading, else the shape hint.
     var displayName: String {
@@ -122,24 +121,34 @@ struct ScanSession: Identifiable, Equatable {
         return ScanLogStore.sessionTitle(started)
     }
 
-    // Short state word for the card and the session header.
+    // Short state word for the card and the session header. An ended file is
+    // never called live, even if the scanner is still reporting a path.
     var stateText: String {
-        if live { return "Scanning now" }
-        if isInterrupted { return "Interrupted" }
+        if ended == nil && live { return "Scanning now" }
+        if ended == nil { return "Interrupted" }
         switch endReason {
         case "paused": return "Paused by you"
         case "background": return "App went to background"
         case "bluetooth_off": return "Bluetooth turned off"
         case "permission": return "Bluetooth permission off"
         case "bluetooth_reset": return "Bluetooth restarted"
+        case "stopped": return "Stopped"
         default: return "Ended"
         }
     }
 
     var endReasonText: String {
-        if live { return "Scanning now. This file updates while the scan runs." }
-        if isInterrupted { return "Interrupted: the app closed before the scan stopped." }
-        return "Ended: \(stateText.lowercased())."
+        if ended == nil && live { return "Scanning now. This file updates while the scan runs." }
+        if ended == nil { return "Interrupted: the app closed before the scan stopped." }
+        switch endReason {
+        case "paused": return "Ended: paused by you."
+        case "background": return "Ended: the app went to the background."
+        case "bluetooth_off": return "Ended: Bluetooth turned off."
+        case "permission": return "Ended: Bluetooth permission is off."
+        case "bluetooth_reset": return "Ended: Bluetooth restarted."
+        case "stopped": return "Ended: the scan stopped."
+        default: return "Ended."
+        }
     }
 
     // What the scan heard, grouped by label, most seen first.
@@ -165,7 +174,7 @@ struct ScanSession: Identifiable, Equatable {
 // sqw_ios_scan_file().
 final class ScanLogStore: ObservableObject {
     @Published private(set) var sessions: [ScanSession] = []
-    @Published private(set) var activePath: String = ""
+    private var activePath: String = ""
 
     private let folder: URL
     private var parsed: [String: (signature: String, session: ScanSession)] = [:]
@@ -358,7 +367,7 @@ final class ScanLogStore: ObservableObject {
             name: name,
             header: header,
             devices: devices,
-            live: live,
+            live: live && header["ended"] == nil,
             modified: modified
         )
     }

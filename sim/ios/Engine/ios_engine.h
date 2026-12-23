@@ -106,7 +106,9 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
 //   sqw_ios_scan_note(...)         one advert heard; 1 noted, 0 if no session
 //   sqw_ios_scan_end(epoch, why)   end and write the final file; 1 ok, 0 if no
 //                                  session is active
-//   sqw_ios_scan_file()            path of the active or last session file
+//   sqw_ios_scan_file()            path of the session file while a scan is
+//                                  active; "" when no scan is running or after
+//                                  sqw_ios_scan_end()
 //
 // File layout: comment lines "# key,value" (format, app, started,
 // started_local, ended, duration_s, end_reason, updated, adverts, devices,
@@ -116,9 +118,9 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
 //   mfg_data,services,service_data,payloads,payload_count,lat,lon,acc,
 //   last_lat,last_lon,last_acc
 // Times are UTC (YYYY-MM-DDTHH:MM:SSZ). payloads holds up to 4 distinct AD
-// payloads as hex joined with ';' (payload_count is the total distinct count);
-// commas and control characters in text fields are written as dots so columns
-// never shift.
+// payloads as hex joined with ';' (payload_count is the distinct count, counted
+// up to 64); commas and control characters in text fields are written as dots
+// so columns never shift.
 //
 // id is the printable app pseudonym (iOS gives no Bluetooth address). rssi is
 // in dBm. tx is the advert's TX power in dBm, or 128 when the advert gave none.

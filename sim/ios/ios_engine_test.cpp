@@ -536,6 +536,9 @@ int main(int argc, char** argv) {
             f1.substr(f1.size() - 4) != ".csv" || !std::filesystem::exists(f1)) {
             return fail("session file name or path wrong");
         }
+        // Only an active session reports its file: the app uses this to tell a
+        // running scan from an ended one.
+        if (std::string(sqw_ios_scan_file()) != f1) return fail("active session did not report its file");
         std::string s = readFile(f1);
         if (!contains(s, "# format,1\n") || !contains(s, "# started,20") ||
             !contains(s, "# adverts,0\n") || !contains(s, "# devices,0\n") ||
@@ -609,6 +612,7 @@ int main(int argc, char** argv) {
             return fail("mid-scan snapshot missing rows");
         }
         if (!sqw_ios_scan_end(t0 + 65, "background")) return fail("end failed");
+        if (sqw_ios_scan_file()[0] != 0) return fail("active file reported after end");
         if (sqw_ios_scan_end(t0 + 66, "background")) return fail("second end was accepted");
         s = readFile(f1);
         if (!contains(s, "# ended,20") || !contains(s, "# duration_s,65\n") ||
@@ -655,6 +659,7 @@ int main(int argc, char** argv) {
             return fail("second session note rejected");
         }
         if (!sqw_ios_scan_end(t1 + 10, "paused")) return fail("second session end failed");
+        if (sqw_ios_scan_file()[0] != 0) return fail("active file reported after the second end");
         s = readFile(f2);
         row = rowWith(s, ",11:22:33:44:55:66,");
         if (!contains(s, "# end_reason,paused\n") || !contains(s, "# devices,1\n") ||
@@ -673,6 +678,7 @@ int main(int argc, char** argv) {
             return fail("same-second session did not get a -2 name");
         }
         if (!sqw_ios_scan_end(t1 + 5, "stopped")) return fail("third session end failed");
+        if (sqw_ios_scan_file()[0] != 0) return fail("active file reported after the third end");
     }
     std::printf("IOS_ENGINE_OK state=%s log_dir=%s csv_bytes=%zu fw_log_bytes=%zu\n",
                 sqw_ios_state(), sqw_ios_log_dir(), all.size(), g_logText.size());

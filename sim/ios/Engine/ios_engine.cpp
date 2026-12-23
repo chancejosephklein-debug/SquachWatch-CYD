@@ -219,7 +219,6 @@ struct ScanSessionState {
     long long started = 0, ended = 0, updated = 0, lastWrite = 0;
     int totalAdverts = 0;
     std::string file, name, reason;
-    bool dirty = false;
     std::vector<std::string> order;
     std::map<std::string, ScanRec> recs;
 };
@@ -414,7 +413,6 @@ void scanWrite() {
         if (ec) { std::filesystem::remove(tmp, ec2); return; }
     }
     g_scan.lastWrite = g_scan.updated;
-    g_scan.dirty = false;
 }
 
 }   // namespace
@@ -835,7 +833,6 @@ int sqw_ios_scan_begin(long long epoch_sec) {
     if (g_scan.name.empty()) return 0;
     g_scan.file = dir + "/" + g_scan.name;
     g_scan.active = true;
-    g_scan.dirty = true;
     scanWrite();          // the file exists from the first second of the scan
     return 1;
 }
@@ -879,8 +876,12 @@ int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int
     if (service_data && *service_data) r.serviceData = scanSafe(service_data, 240);
     if (payload && payload_len > 0) {
         const size_t pn = (size_t)(payload_len > 255 ? 255 : payload_len);
-        const std::string hx = scanHex(payload, pn);
-        if (r.payloadSet.insert(hx).second && r.payloads.size() < 4) r.payloads.push_back(hx);
+        // 64 different payloads is plenty for one device; the count stops
+        // there so a chatty device cannot grow memory all drive.
+        if (r.payloadSet.size() < 64) {
+            const std::string hx = scanHex(payload, pn);
+            if (r.payloadSet.insert(hx).second && r.payloads.size() < 4) r.payloads.push_back(hx);
+        }
     }
     if (std::isfinite(lat) && std::isfinite(lon) && std::isfinite(acc) &&
         acc > 0.0 && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
@@ -896,7 +897,6 @@ int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int
     }
     g_scan.totalAdverts++;
     if (epoch_sec > g_scan.updated) g_scan.updated = epoch_sec;
-    g_scan.dirty = true;
     // A snapshot about every 3 s (and always at the end), so the file on disk
     // is never far behind a running scan.
     if (epoch_sec - g_scan.lastWrite >= 3) scanWrite();
@@ -917,7 +917,9 @@ int sqw_ios_scan_end(long long epoch_sec, const char* reason) {
 }
 
 const char* sqw_ios_scan_file(void) {
-    return g_scan.file.empty() ? "" : g_scan.file.c_str();
+    // Only while a session is active: an empty string means no scan is
+    // running, so the app can tell the live session from an ended one.
+    return (g_scan.active && !g_scan.file.empty()) ? g_scan.file.c_str() : "";
 }
 
 }   // extern "C"
