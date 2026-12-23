@@ -1544,6 +1544,8 @@ int main(int argc, char** argv) {
     // Anything else is the background's.
     auto tapAt = [&](int x, int y, uint32_t when) {
         if (screen == "lorasettings") { uiLoraSettingsTap(x, y, when); return; }
+        // The BLE result list's BY KIND panel, as main.cpp's RAWSCAN case hands it over.
+        if (screen == "rawscan") { uiRawScanCatTap(frame, x, y, frame.width(), frame.height(), engine, true); return; }
         // The pet first, as on the board: a still tap is a grab and a let-go.
         // ALLEY CAT first, as main.cpp has it: a still tap is a press and a lift.
         if (AlleyMode::captures(true, x, y, when)) AlleyMode::captures(false, x, y, when);
