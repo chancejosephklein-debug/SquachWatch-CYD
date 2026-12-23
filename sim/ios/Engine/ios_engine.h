@@ -60,6 +60,16 @@ int sqw_ios_set_outfit(int idx);     // 1 on success, 0 when out of range
 int sqw_ios_set_seasonal(int on);    // holiday hat/snow, Dec 1-26 (Settings::seasonal)
 void sqw_ios_show_clear(void);       // bring the firmware back to CLEAR now
 
+// ---- Log detail: what the firmware knows about a log row --------------------
+// type is the CSV type code ("FLOCK", "AIRTAG", ...), vendor and name are the
+// row's vendor label and advertised name. Returns JSON:
+//   {"title", "head", "why", "tip", "explain"}
+// title and explain come from the device page whose vendor label or name the
+// row matches (FLOCK -> FLOCK CAMERA, FLOCK BLE, FLOCK POWER, ...), else the
+// type's own paragraph; head/why/tip are the info card's three lines. Never
+// null; an unknown type code falls back to UNKNOWN.
+const char* sqw_ios_detect_info(const char* type, const char* vendor, const char* name);
+
 // Called with each piece of firmware Serial output (text is NUL-terminated).
 // Pass NULL to remove the sink. The host test uses this to check log capture;
 // the iPhone app forwards lines to NSLog for live `pymobiledevice3 syslog`.

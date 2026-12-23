@@ -38,6 +38,13 @@ private struct DevicePick: Identifiable {
     let id: String
 }
 
+// One Log tab row opened in the detail card, with the file it came from.
+private struct LogPick: Identifiable {
+    let entry: DetectionEntry
+    let fileName: String
+    var id: String { "\(fileName)|\(entry.id)" }
+}
+
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var engine: EngineController
@@ -65,6 +72,7 @@ struct ContentView: View {
     @State private var bleCategory: DeviceCategory? = nil
     @State private var isFullScreen = false
     @State private var logFilter: String? = nil
+    @State private var pickedLog: LogPick? = nil
     @State private var selectedDevice: DevicePick? = nil
     // Saved, so the radius picked for the last lookup is still picked after
     // the app restarts.
@@ -244,13 +252,18 @@ struct ContentView: View {
                     .accessibilityLabel("Share the log file")
                 }
             }
+            if log.files.count > 1 {
+                logFileBar
+            }
             if log.entries.isEmpty {
                 Panel {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("No detections yet")
+                        Text(log.files.isEmpty ? "No detections yet" : "This log is empty")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
-                        Text("Rows appear here as soon as the watch or the Tester writes a log.")
+                        Text(log.files.isEmpty
+                            ? "Rows appear here as soon as the watch or the Tester writes a log."
+                            : "Pick another log above, or wait for the next detection.")
                             .font(.footnote)
                             .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -262,7 +275,7 @@ struct ContentView: View {
                 logFilterBar
                 Panel {
                     if filteredLog.isEmpty {
-                        Text("No rows of this type in the newest log.")
+                        Text("No rows of this type in this log.")
                             .font(.footnote)
                             .foregroundColor(Theme.textSecondary)
                             .padding(Metrics.rowPadding)
@@ -270,7 +283,15 @@ struct ContentView: View {
                     } else {
                         ForEach(Array(filteredLog.enumerated()), id: \.element.id) { item in
                             if item.offset > 0 { RowDivider() }
-                            LogRow(entry: item.element)
+                            Button {
+                                rssiFocused = false
+                                pickedLog = LogPick(entry: item.element, fileName: log.fileName)
+                            } label: {
+                                LogRow(entry: item.element)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(item.element.type) at \(item.element.timeText). Show all details")
                         }
                     }
                 }
@@ -280,6 +301,11 @@ struct ContentView: View {
                         .foregroundColor(Theme.textTertiary)
                         .padding(.horizontal, 4)
                 }
+                Text("Tap a row for all details: date, time, address, signal, place, and what the device is.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textTertiary)
+                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .refreshable { log.refresh() }
@@ -289,6 +315,51 @@ struct ContentView: View {
                 logFilter = nil
             }
         }
+        .sheet(item: $pickedLog) { pick in
+            LogDetailView(entry: pick.entry, fileName: pick.fileName) {
+                pickedLog = nil
+            }
+        }
+    }
+
+    // Past log files in Documents/SquachWatch-Logs, newest first. Tapping one
+    // opens that day's rows; the newest chip follows the newest file again.
+    private var logFileBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(log.files) { file in
+                    fileChip(file)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .accessibilityLabel("Log files")
+    }
+
+    private func fileChip(_ file: LogFile) -> some View {
+        let selected = log.fileName == file.name
+        return Button {
+            log.select(file)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.text")
+                    .font(.caption2.weight(.semibold))
+                Text(file.chipTitle)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                Text("\(file.rowCount)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .opacity(0.75)
+            }
+            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
+            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Log file \(file.dayTitle), \(file.rowCount) rows")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private var logTypeCounts: [LogTypeCount] {
@@ -1301,9 +1372,8 @@ struct ContentView: View {
 
     private var logSubtitle: String? {
         guard log.fileURL != nil else { return nil }
-        let trimmed = log.isTrimmed
-        let count = trimmed ? "\(log.entries.count)+" : "\(log.entries.count)"
-        let noun = log.entries.count == 1 && !trimmed ? "detection" : "detections"
+        let count = log.rowCount
+        let noun = count == 1 ? "detection" : "detections"
         return "\(count) \(noun) · \(log.dayTitle)"
     }
 

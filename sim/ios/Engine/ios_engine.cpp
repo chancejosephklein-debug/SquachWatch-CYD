@@ -14,6 +14,8 @@
 #include "pc_bridge.h"
 #include "squachy.h"
 #include "settings.h"
+#include "detection_info.h"
+#include "device_info.h"
 
 extern "C" void sqw_ios_force_clear(void);   // main.cpp, SQW_IOS builds
 
@@ -141,6 +143,29 @@ static const SimDetectionProfile* parseProfile(const char* s) {
         if (nm && strcasecmp(nm, s) == 0) return simProfileFor((DetectionType)i);
     }
     return nullptr;
+}
+
+static std::string jsonEscaped(const char* s) {
+    std::string r;
+    for (; s && *s; s++) {
+        const unsigned char c = (unsigned char)*s;
+        switch (c) {
+            case '"': r += "\\\""; break;
+            case '\\': r += "\\\\"; break;
+            case '\n': r += "\\n"; break;
+            case '\r': r += "\\r"; break;
+            case '\t': r += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof buf, "\\u%04x", c);
+                    r += buf;
+                } else {
+                    r += (char)c;
+                }
+        }
+    }
+    return r;
 }
 
 extern "C" {
@@ -307,6 +332,41 @@ int sqw_ios_set_location(double lat_deg, double lon_deg, double accuracy_m,
     }
     Gnss::phone(lat7, lon7, (uint8_t)acc, epoch, millis());
     return 1;
+}
+
+// The firmware's own text for one log row, for the Log tab's detail card.
+// A row only carries the type code, the vendor label and the name, which is
+// exactly what DeviceInfo::find() uses on the watch, so a FLOCK row resolves
+// to its device page (FLOCK CAMERA, FLOCK BLE, FLOCK POWER, ...) or falls
+// back to the type's paragraph. Card lines come from the same table the
+// watch's info card draws.
+const char* sqw_ios_detect_info(const char* type, const char* vendor, const char* name) {
+    DetectionType t = DetectionType::UNKNOWN;
+    if (type) {
+        for (uint8_t i = 1; i < (uint8_t)DetectionType::COUNT; i++) {
+            const char* nm = detectionTypeName((DetectionType)i);
+            if (nm && strcasecmp(nm, type) == 0) { t = (DetectionType)i; break; }
+        }
+    }
+    const char* v = vendor ? vendor : "";
+    const char* n = name ? name : "";
+    const DeviceInfo::Device* dev = DeviceInfo::find(t, v, n);
+    const char* title = DetectionInfo::titleFor(t, v, n);
+    const char* explain = dev ? dev->text : DetectionInfo::explain(t);
+    const DetectionInfo::CardLines card = DetectionInfo::cardLines(t, v, n);
+    static std::string out;
+    out = "{\"title\":\"";
+    out += jsonEscaped(title ? title : "");
+    out += "\",\"head\":\"";
+    out += jsonEscaped(card.head);
+    out += "\",\"why\":\"";
+    out += jsonEscaped(card.why);
+    out += "\",\"tip\":\"";
+    out += jsonEscaped(card.tip);
+    out += "\",\"explain\":\"";
+    out += jsonEscaped(explain);
+    out += "\"}";
+    return out.c_str();
 }
 
 }   // extern "C"

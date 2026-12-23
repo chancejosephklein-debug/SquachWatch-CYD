@@ -241,6 +241,44 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "show_clear left state %s\n", sqw_ios_state());
         return 1;
     }
+    // ---- Log detail text: the Log tab's detail card reads this ---------------
+    {
+        const char* cam = sqw_ios_detect_info("FLOCK", "Flock-MA-L", "");
+        if (!cam || !contains(cam, "\"title\":\"FLOCK CAMERA\"") ||
+            !contains(cam, "A Flock Safety camera") || !contains(cam, "\"tip\":\"")) {
+            std::fprintf(stderr, "FLOCK camera info wrong: %.300s\n", cam ? cam : "(null)");
+            return 1;
+        }
+        // A bare serial name on a Flock battery wins over the vendor label.
+        const char* batt = sqw_ios_detect_info("FLOCK", "Flock-BLE", "FS Ext Battery");
+        if (!batt || !contains(batt, "\"title\":\"FLOCK POWER\"") || !contains(batt, "external battery")) {
+            std::fprintf(stderr, "FLOCK battery info wrong: %.300s\n", batt ? batt : "(null)");
+            return 1;
+        }
+        const char* ble = sqw_ios_detect_info("FLOCK", "Flock-BLE", "");
+        if (!ble || !contains(ble, "\"title\":\"FLOCK BLE\"") || !contains(ble, "XUNTONG")) {
+            std::fprintf(stderr, "FLOCK BLE info wrong: %.300s\n", ble ? ble : "(null)");
+            return 1;
+        }
+        const char* hot = sqw_ios_detect_info("FLOCK", "Flock-Cam", "");
+        if (!hot || !contains(hot, "\"title\":\"FLOCK HOTSPOT\"") ||
+            !contains(hot, "\\\"Flock Camera net.\\\"")) {
+            std::fprintf(stderr, "FLOCK hotspot info wrong: %.300s\n", hot ? hot : "(null)");
+            return 1;
+        }
+        // No device page: the type's own paragraph and the type's card lines.
+        const char* tag = sqw_ios_detect_info("AIRTAG", "Apple", "AirTag");
+        if (!tag || !contains(tag, "\"title\":\"AIRTAG\"") || !contains(tag, "Find My network") ||
+            !contains(tag, "\"head\":\"")) {
+            std::fprintf(stderr, "AIRTAG info wrong: %.300s\n", tag ? tag : "(null)");
+            return 1;
+        }
+        const char* odd = sqw_ios_detect_info("NOT_A_TYPE", "", "");
+        if (!odd || !contains(odd, "\"title\":\"UNKNOWN\"")) {
+            std::fprintf(stderr, "unknown type info wrong: %.200s\n", odd ? odd : "(null)");
+            return 1;
+        }
+    }
     std::printf("IOS_ENGINE_OK state=%s log_dir=%s csv_bytes=%zu fw_log_bytes=%zu\n",
                 sqw_ios_state(), sqw_ios_log_dir(), all.size(), g_logText.size());
     return 0;
