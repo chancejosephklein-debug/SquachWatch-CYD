@@ -21,6 +21,7 @@ struct SignalsTab: View {
     @State private var bleCategory: DeviceCategory? = nil
     @State private var bleQuery = ""
     @State private var bleFlaggedOnly = false
+    @FocusState private var bleSearchFocused: Bool
     @State private var selectedDevice: DevicePick? = nil
     @State private var pickedWifi: WifiPick? = nil
 
@@ -230,6 +231,8 @@ struct SignalsTab: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
+                    .focused($bleSearchFocused)
+                    .onSubmit { bleSearchFocused = false }
                 if !bleQuery.isEmpty {
                     Button {
                         bleQuery = ""
