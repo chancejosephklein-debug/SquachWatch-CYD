@@ -170,7 +170,15 @@ struct ScanSessionView: View {
     let session: ScanSession
     let onClose: () -> Void
     @State private var categoryFilter: String? = nil
-    @State private var pickedDevice: ScanDevice?
+    @State private var pickedDevice: PickedScanDevice?
+
+    // The open device card is keyed by the device's Bluetooth ID, not by the
+    // picked value: a scan that is still running re-sorts and updates its
+    // rows, so the card looks the device up again on every redraw.
+    private struct PickedScanDevice: Identifiable {
+        let id: String
+        let fallback: ScanDevice
+    }
 
     private struct DeviceGroup: Identifiable {
         let category: String
@@ -209,8 +217,11 @@ struct ScanSessionView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .sheet(item: $pickedDevice) { device in
-            ScanDeviceDetailView(device: device, sessionName: session.name) {
+        .sheet(item: $pickedDevice) { pick in
+            ScanDeviceDetailView(
+                device: session.devices.first(where: { deviceKey($0) == pick.id }) ?? pick.fallback,
+                sessionName: session.name
+            ) {
                 pickedDevice = nil
             }
         }
@@ -299,7 +310,7 @@ struct ScanSessionView: View {
                             ForEach(item.element.devices) { device in
                                 RowDivider()
                                 Button {
-                                    pickedDevice = device
+                                    pickedDevice = PickedScanDevice(id: deviceKey(device), fallback: device)
                                 } label: {
                                     ScanDeviceRow(device: device)
                                         .contentShape(Rectangle())
@@ -375,6 +386,12 @@ struct ScanSessionView: View {
     }
 
     // MARK: Grouping
+
+    // Stable key for one device across file rewrites: its Bluetooth ID
+    // (pseudonym), else its raw row text.
+    private func deviceKey(_ device: ScanDevice) -> String {
+        device.address.isEmpty ? device.raw : device.address
+    }
 
     private func key(_ device: ScanDevice) -> String {
         device.category.isEmpty ? "Other" : device.category
