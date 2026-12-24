@@ -7,6 +7,33 @@ private struct DevicePick: Identifiable {
     let id: String
 }
 
+// Sort order for the nearby Bluetooth list.
+private enum BleSort: String, CaseIterable, Identifiable {
+    case signal, frequency, lastSeen, firstSeen, name
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .signal: return "Signal strength"
+        case .frequency: return "Advert count"
+        case .lastSeen: return "Last heard"
+        case .firstSeen: return "Newest first"
+        case .name: return "Name"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .signal: return "cellularbars"
+        case .frequency: return "number"
+        case .lastSeen: return "clock"
+        case .firstSeen: return "sparkles"
+        case .name: return "textformat.abc"
+        }
+    }
+}
+
 // Signals tab: Bluetooth and location state, the area list of flagged BLE
 // devices inside a radius, nearby Bluetooth devices by category, the local
 // network and the live Wi-Fi scan of the joined network. It watches the BLE
@@ -18,6 +45,8 @@ struct SignalsTab: View {
     @ObservedObject private var localNet: LocalNetworkManager
     @ObservedObject private var wifiLan: WifiLanScanner
     @ObservedObject private var area: AreaSightingsStore
+    @ObservedObject private var store: ObservationStore
+    @AppStorage("signalsSort") private var sortRaw = BleSort.signal.rawValue
     @State private var bleCategory: DeviceCategory? = nil
     @State private var bleQuery = ""
     @State private var bleFlaggedOnly = false
@@ -31,7 +60,10 @@ struct SignalsTab: View {
         _localNet = ObservedObject(wrappedValue: model.localNet)
         _wifiLan = ObservedObject(wrappedValue: model.wifiLan)
         _area = ObservedObject(wrappedValue: model.area)
+        _store = ObservedObject(wrappedValue: model.store)
     }
+
+    private var sortMode: BleSort { BleSort(rawValue: sortRaw) ?? .signal }
 
     var body: some View {
         PageScroll {
@@ -164,7 +196,22 @@ struct SignalsTab: View {
                     || d.id.lowercased().contains(query)
             }
         }
-        return list
+        switch sortMode {
+        case .signal:
+            return list.sorted { $0.rssi != $1.rssi ? $0.rssi > $1.rssi : $0.id < $1.id }
+        case .frequency:
+            return list.sorted { $0.adverts != $1.adverts ? $0.adverts > $1.adverts : $0.rssi > $1.rssi }
+        case .lastSeen:
+            return list.sorted { $0.seen > $1.seen }
+        case .firstSeen:
+            return list.sorted { $0.firstSeen > $1.firstSeen }
+        case .name:
+            return list.sorted {
+                let a = $0.name.isEmpty ? $0.category.rawValue : $0.name
+                let b = $1.name.isEmpty ? $1.category.rawValue : $1.name
+                return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
+            }
+        }
     }
 
     private var bleCategoryCounts: [DeviceCategory: Int] {
@@ -254,6 +301,32 @@ struct SignalsTab: View {
                 bleFlaggedOnly.toggle()
             }
             .accessibilityLabel("Show flagged devices only")
+            Menu {
+                ForEach(BleSort.allCases) { option in
+                    Button {
+                        sortRaw = option.rawValue
+                        bleSearchFocused = false
+                    } label: {
+                        if option.rawValue == sortRaw {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Text(option.title)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Theme.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Theme.stroke, lineWidth: 1)
+                    )
+                    .padding(.vertical, 4)
+            }
+            .accessibilityLabel("Sort nearby devices: \(sortMode.title)")
         }
     }
 
@@ -439,6 +512,7 @@ struct SignalsTab: View {
             DeviceDetailView(
                 device: device,
                 tracked: ble.trackedId == device.id,
+                store: store,
                 onTrack: { ble.toggleTrack(device.id, name: device.name) },
                 onClose: { selectedDevice = nil }
             )

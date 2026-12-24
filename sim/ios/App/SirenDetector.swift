@@ -19,12 +19,25 @@ struct SirenEvent: Identifiable, Equatable {
     let acc: Double?
 }
 
+// One parsed row of today's siren log, for the recent events list on the
+// Radar tab.
+struct SirenLogRow: Identifiable, Equatable {
+    let id: Int
+    let start: Date
+    let end: Date
+    let duration: Double
+    let pattern: String
+    let peakDb: Double
+    let proximity: String
+}
+
 // Saves siren events as CSV rows in Documents/SquachWatch-Logs/siren-YYYYMMDD.log
 // and keeps today's count for the Radar tab and the drive report.
 final class SirenLogStore: ObservableObject {
     @Published private(set) var todayCount = 0
     @Published private(set) var todaySeconds = 0.0
     @Published private(set) var lastPattern = ""
+    @Published private(set) var todayEvents: [SirenLogRow] = []
 
     let folder: URL
     private let queue = DispatchQueue(label: "com.squachwatch.sirenlog", qos: .utility)
@@ -53,6 +66,17 @@ final class SirenLogStore: ObservableObject {
         folder = documents.appendingPathComponent("SquachWatch-Logs", isDirectory: true)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         refreshToday()
+    }
+
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .none
+        f.timeStyle = .medium
+        return f
+    }()
+
+    static func clock(_ date: Date) -> String {
+        clockFormatter.string(from: date)
     }
 
     func fileURL(for date: Date) -> URL {
@@ -92,29 +116,59 @@ final class SirenLogStore: ObservableObject {
                 self.todayCount += 1
                 self.todaySeconds += event.duration
                 self.lastPattern = event.pattern
+                let row = SirenLogRow(
+                    id: Int(event.start.timeIntervalSince1970 * 1000),
+                    start: event.start,
+                    end: event.end,
+                    duration: event.duration,
+                    pattern: event.pattern,
+                    peakDb: event.peakDb,
+                    proximity: event.proximity
+                )
+                self.todayEvents.insert(row, at: 0)
+                if self.todayEvents.count > 20 {
+                    self.todayEvents.removeLast(self.todayEvents.count - 20)
+                }
             }
         }
     }
 
-    // Reads today's file: row count, total seconds, newest pattern.
+    // Reads today's file: row count, total seconds, newest pattern and the
+    // recent rows for the Radar list.
     func refreshToday() {
         let url = fileURL(for: Date())
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         var count = 0
         var seconds = 0.0
         var pattern = ""
+        var rows: [SirenLogRow] = []
         for rawLine in text.split(whereSeparator: { $0.isNewline }) {
             let line = String(rawLine)
             if line.isEmpty || line.hasPrefix("start_utc") { continue }
             let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count >= 4 else { continue }
+            guard fields.count >= 6 else { continue }
             count += 1
-            seconds += Double(fields[2]) ?? 0
+            let duration = Double(fields[2]) ?? 0
+            seconds += duration
             if !fields[3].isEmpty { pattern = fields[3] }
+            if let start = SirenLogStore.isoFormatter.date(from: fields[0]) {
+                let finish = SirenLogStore.isoFormatter.date(from: fields[1]) ?? start
+                rows.append(SirenLogRow(
+                    id: 100000 + count,
+                    start: start,
+                    end: finish,
+                    duration: duration,
+                    pattern: fields[3],
+                    peakDb: Double(fields[4]) ?? 0,
+                    proximity: fields[5]
+                ))
+            }
         }
+        rows.reverse()
         if todayCount != count { todayCount = count }
         if todaySeconds != seconds { todaySeconds = seconds }
         if lastPattern != pattern { lastPattern = pattern }
+        if todayEvents != rows { todayEvents = Array(rows.prefix(20)) }
     }
 }
 
@@ -135,6 +189,11 @@ final class SirenDetector: ObservableObject {
     @Published private(set) var trend = "Steady"
     @Published private(set) var toneHz = 0
     @Published private(set) var spectrum: [Float] = Array(repeating: 0, count: 28)
+    // v19 instrumentation: confidence (0...1 heuristic), a one-line quality
+    // and measurement summary, and the active sensitivity label.
+    @Published private(set) var confidence: Double = 0
+    @Published private(set) var qualityText = ""
+    @Published private(set) var sensitivityTitle = SirenSensitivity.normal.title
 
     // Called on the main thread when a siren tone starts and when it ends.
     var onDetected: ((String, Double) -> Void)?
@@ -149,13 +208,6 @@ final class SirenDetector: ObservableObject {
     private var tapInstalled = false
     private var running = false
 
-    private struct Frame {
-        let t: TimeInterval
-        let hz: Double
-        let tonal: Double
-        let db: Double
-    }
-
     // Session numbers: mainSession changes on the main thread at every
     // start and stop; the analysis queue copies it into `session` when a
     // listening run begins. A screen update carries its number and is dropped
@@ -164,8 +216,8 @@ final class SirenDetector: ObservableObject {
     private var session = 0
     private var interruptionToken: NSObjectProtocol?
 
-    // Queue-only state.
-    private var history: [Frame] = []
+    // Queue-only state. Tone classification lives in SirenAnalyzer.
+    private let analyzer = SirenAnalyzer()
     private var recentDb: [(t: TimeInterval, db: Double)] = []
     private var activeSince: TimeInterval?
     private var activePattern = ""
@@ -206,6 +258,15 @@ final class SirenDetector: ObservableObject {
 
     func toggle() {
         if listening { stop() } else { start() }
+    }
+
+    // Called when the sensitivity picker changes while the Radar tab is open.
+    func reloadSensitivity() {
+        let setting = SirenSensitivity.from(UserDefaults.standard.string(forKey: FieldKeys.sirenSensitivity) ?? "normal")
+        sensitivityTitle = setting.title
+        queue.async {
+            self.analyzer.sensitivity = setting
+        }
     }
 
     func start() {
@@ -269,9 +330,12 @@ final class SirenDetector: ObservableObject {
         }
         mainSession += 1
         let gen = mainSession
+        let setting = SirenSensitivity.from(UserDefaults.standard.string(forKey: FieldKeys.sirenSensitivity) ?? "normal")
+        sensitivityTitle = setting.title
         queue.async {
             self.session = gen
-            self.history.removeAll()
+            self.analyzer.sensitivity = setting
+            self.analyzer.reset()
             self.recentDb.removeAll()
             self.activeSince = nil
             self.activePattern = ""
@@ -324,7 +388,7 @@ final class SirenDetector: ObservableObject {
             tapInstalled = false
         }
         queue.async {
-            self.history.removeAll()
+            self.analyzer.reset()
             self.recentDb.removeAll()
             self.activeSince = nil
             self.activePattern = ""
@@ -334,6 +398,8 @@ final class SirenDetector: ObservableObject {
         listening = false
         detected = false
         pattern = ""
+        confidence = 0
+        qualityText = ""
         statusText = "Microphone off"
         spectrum = Array(repeating: 0, count: SirenDetector.barCount)
         levelDb = -90
@@ -356,7 +422,7 @@ final class SirenDetector: ObservableObject {
     }
 
     // Queue only. One FFT, the strongest tone in the siren band, and the
-    // decision over the last few seconds.
+    // decision over the last few seconds from SirenAnalyzer.
     private func analyze(_ input: [Float], sampleRate: Double) {
         let gen = session
         let n = fftSize
@@ -411,57 +477,18 @@ final class SirenDetector: ObservableObject {
         let tonal = Double(peakVal / max(mean, 1e-9))
 
         let now = Date().timeIntervalSinceReferenceDate
-        history.append(Frame(t: now, hz: hz, tonal: tonal, db: db))
         recentDb.append((t: now, db: db))
-        while let f = history.first, now - f.t > 6 { history.removeFirst() }
         while let f = recentDb.first, now - f.t > 6 { recentDb.removeFirst() }
 
-        // A clear tone in the siren band. Speech and noise spread over many
-        // bins, so their peak-to-mean ratio stays low. Very quiet frames
-        // (below -46 dBFS) need a cleaner peak; the floor is -58 dBFS, which
-        // covers a siren heard through a closed car window in traffic.
-        let recent = history.filter { f in
-            guard now - f.t <= 3.0, f.db > -58, f.hz > 420, f.hz < 2100 else { return false }
-            return f.tonal > (f.db < -46 ? 9.0 : 6.5)
-        }
-        var active = false
-        var found = ""
-        if recent.count >= 24 {
-            let freqs = recent.map { $0.hz }
-            let lowF = freqs.min() ?? 0
-            let highF = freqs.max() ?? 0
-            let range = highF - lowF
-            var reversals = 0
-            var dir = 0
-            var lastExt = freqs[0]
-            for f in freqs.dropFirst() {
-                if abs(f - lastExt) < 25 { continue }
-                let d = f > lastExt ? 1 : -1
-                if dir != 0 && d != dir { reversals += 1 }
-                dir = d
-                lastExt = f
-            }
-            // How long the tone sits near its lowest or highest value: a
-            // hi-lo siren holds two notes, a wail or yelp sweeps the middle.
-            var dwell = 0.0
-            if range > 1 {
-                let near = freqs.filter { $0 <= lowF + 70 || $0 >= highF - 70 }.count
-                dwell = Double(near) / Double(freqs.count)
-            }
-            let span = (recent.last?.t ?? now) - (recent.first?.t ?? now)
-            if range >= 140 && span >= 0.9 {
-                if dwell >= 0.8 && reversals >= 1 {
-                    found = "Hi-lo"
-                } else if reversals >= 3 && range >= 300 {
-                    found = "Yelp"
-                } else {
-                    found = "Wail"
-                }
-                active = true
-            } else if range >= 90 && reversals >= 1 && span >= 1.2 {
-                found = dwell >= 0.8 ? "Hi-lo" : "Wail"
-                active = true
-            }
+        // Pattern, confidence and quality come from the shared analyzer; the
+        // Tester self-tests run the same code on synthetic frames.
+        let decision = analyzer.process(SirenFrame(t: now, hz: hz, tonal: tonal, db: db))
+        let active = decision.active
+        let found = decision.pattern
+        let setting = analyzer.sensitivity
+        let recentWindow = analyzer.history.filter { f in
+            guard now - f.t <= SirenAnalyzer.window, f.db > setting.levelFloor, f.hz > 420, f.hz < 2100 else { return false }
+            return f.tonal > (f.db < -46 ? setting.tonalQuiet : setting.tonalLoud)
         }
 
         var startedNow = false
@@ -481,7 +508,7 @@ final class SirenDetector: ObservableObject {
                 startedNow = true
             }
         } else if fired {
-            let lastValid = recent.last?.t ?? (activeSince ?? now)
+            let lastValid = recentWindow.last?.t ?? (activeSince ?? now)
             if now - lastValid > 0.8 {
                 fired = false
                 activeSince = nil
@@ -498,7 +525,7 @@ final class SirenDetector: ObservableObject {
                     acc: fix?.acc
                 )
             }
-        } else if let since = activeSince, now - since > 0.5, recent.isEmpty {
+        } else if let since = activeSince, now - since > 0.5, recentWindow.isEmpty {
             activeSince = nil
         }
 
@@ -513,6 +540,12 @@ final class SirenDetector: ObservableObject {
             let isDet = fired
             let pat = isDet ? activePattern : ""
             let status = isDet ? "Siren detected · \(pat)" : "Listening for sirens"
+            let conf = isDet ? decision.confidence : 0
+            let swing = Int(decision.rangeHz.rounded())
+            let held = String(format: "%.1f", decision.span)
+            let qual = isDet
+                ? "\(decision.quality.label) · \(decision.confidenceText) confidence · \(held) s window · \(swing) Hz swing"
+                : ""
             let event = endedEvent
             DispatchQueue.main.async {
                 // Frames queued before stop() (or from an earlier listening
@@ -526,6 +559,8 @@ final class SirenDetector: ObservableObject {
                 if self.detected != isDet { self.detected = isDet }
                 if self.pattern != pat { self.pattern = pat }
                 if self.statusText != status { self.statusText = status }
+                if self.confidence != conf { self.confidence = conf }
+                if self.qualityText != qual { self.qualityText = qual }
                 if startedNow { self.onDetected?(pat.isEmpty ? "Siren" : pat, level) }
                 if let event = event { self.onEnded?(event) }
             }

@@ -28,39 +28,45 @@ enum Theme {
 
 enum Metrics {
     static let rowPadding: CGFloat = 14
+    static let panelCorner: CGFloat = 12
 }
 
-// Backdrop for every screen and sheet: deep ink with two faint coloured
-// glows at the top, so the cards sit on something calmer than flat black.
+// v19 design tokens: spacing steps and type styles used by the instrument
+// panels. Colours stay in Theme.
+enum Spacing {
+    static let xs: CGFloat = 4
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+    static let xl: CGFloat = 24
+}
+
+enum Typography {
+    static let readout = Font.system(size: 16, weight: .semibold, design: .monospaced)
+    static let label = Font.system(size: 10, weight: .semibold)
+    static let value = Font.footnote.weight(.semibold).monospacedDigit()
+    static let data = Font.caption.monospacedDigit()
+}
+
+// Backdrop for every screen and sheet: deep charcoal with one quiet lift at
+// the top. No coloured glows, so the data reads first.
 struct AppBackground: View {
     var body: some View {
         ZStack {
             Theme.ink
             LinearGradient(
-                colors: [Color(red: 0.055, green: 0.090, blue: 0.105), Theme.ink],
+                colors: [Color(red: 0.050, green: 0.062, blue: 0.070), Theme.ink],
                 startPoint: .top,
                 endPoint: .center
-            )
-            RadialGradient(
-                colors: [Theme.mint.opacity(0.10), .clear],
-                center: UnitPoint(x: 0.12, y: -0.02),
-                startRadius: 8,
-                endRadius: 420
-            )
-            RadialGradient(
-                colors: [Theme.sky.opacity(0.08), .clear],
-                center: UnitPoint(x: 0.96, y: 0.02),
-                startRadius: 8,
-                endRadius: 380
             )
         }
         .ignoresSafeArea()
     }
 }
 
-// Rounded card that groups rows and controls: a soft top-to-bottom gradient
-// and a bright top edge instead of a heavy shadow, so long scroll views stay
-// smooth.
+// Flat instrument card: one charcoal fill, a 1-point edge and a 12-point
+// corner. Cards never use gradients; the data and the status colour carry
+// the hierarchy.
 struct Panel<Content: View>: View {
     let content: Content
 
@@ -72,23 +78,12 @@ struct Panel<Content: View>: View {
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                LinearGradient(
-                    colors: [Theme.panelHi, Theme.panel],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                Theme.panel,
+                in: RoundedRectangle(cornerRadius: Metrics.panelCorner, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.13), Color.white.opacity(0.035)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
+                RoundedRectangle(cornerRadius: Metrics.panelCorner, style: .continuous)
+                    .stroke(Theme.stroke, lineWidth: 1)
             )
     }
 }
@@ -498,6 +493,73 @@ struct EmptyStateCard: View {
             .padding(Metrics.rowPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+// Compact status row for the Watch dashboard: a small LED dot, the subsystem
+// name, a right-aligned value and one line of detail.
+struct StatusRow: View {
+    let color: Color
+    let title: String
+    let value: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(color.opacity(0.20))
+                    .frame(width: 14, height: 14)
+                Circle()
+                    .fill(color)
+                    .frame(width: 7, height: 7)
+            }
+            .padding(.top, 4)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                    Spacer(minLength: 6)
+                    Text(value)
+                        .font(Typography.value)
+                        .foregroundColor(color)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                Text(detail)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 9)
+    }
+}
+
+// Small capsule that shows a classification level (STRONG, PARTIAL, ...).
+struct LevelBadge: View {
+    let level: ConfidenceLevel
+
+    private var tint: Color {
+        switch level {
+        case .exact, .strong: return Theme.mint
+        case .partial: return Theme.amber
+        case .weak: return Theme.textSecondary
+        case .unknown: return Theme.textTertiary
+        }
+    }
+
+    var body: some View {
+        Text(level.short)
+            .font(.system(size: 9, weight: .heavy))
+            .tracking(0.4)
+            .foregroundColor(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: Capsule())
+            .overlay(Capsule().stroke(tint.opacity(0.3), lineWidth: 1))
     }
 }
 

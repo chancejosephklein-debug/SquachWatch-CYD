@@ -15,6 +15,11 @@ enum FieldKeys {
     static let batteryGuard = "fieldBatteryGuard"
     static let retentionDays = "scanRetentionDays"
     static let lightLog = "scanLightLog"
+    // v19
+    static let watchExpanded = "watchExpanded"
+    static let sirenSensitivity = "sirenSensitivity"
+    static let reportKind = "reportKind"
+    static let reportFormat = "reportFormat"
 }
 
 // The one owner of the audio session, shared by the spoken callouts and the
@@ -89,12 +94,37 @@ struct FieldBanner: Identifiable, Equatable {
     let until: Date
 }
 
+// One alert that was raised, kept for the alert history in the diagnostics
+// sheet. Priority 2 is an urgent alert (detection, siren, storage); 1 is a
+// reminder (known spot, tracked device lost).
+struct AlertRecord: Identifiable, Equatable, Codable {
+    let id: UUID
+    let at: Date
+    let category: String
+    let priority: Int
+    let message: String
+    let detail: String
+    var acknowledged: Bool
+}
+
 // Vibration, spoken callouts and the top banner. The firmware screen opens an
 // alert for any matched detection; the latest Bluetooth match gives the words.
+// Every alert also goes into a short local history file.
 final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var banner: FieldBanner?
+    @Published private(set) var history: [AlertRecord] = []
 
     weak var siren: SirenDetector?
+
+    private static let historyLimit = 40
+    private static let historyURL: URL = {
+        let fm = FileManager.default
+        let appSupport = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? fm.temporaryDirectory
+        let folder = appSupport.appendingPathComponent("SquachWatch", isDirectory: true)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("alert-history.json")
+    }()
+    private let historyQueue = DispatchQueue(label: "com.squachwatch.alerthistory", qos: .utility)
 
     private let synth = AVSpeechSynthesizer()
     private let notify = UINotificationFeedbackGenerator()
@@ -109,6 +139,53 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         synth.delegate = self
         notify.prepare()
         impact.prepare()
+        if let data = try? Data(contentsOf: AlertCenter.historyURL),
+           let rows = try? JSONDecoder().decode([AlertRecord].self, from: data) {
+            history = rows
+        }
+    }
+
+    // MARK: Alert history
+
+    private func log(category: String, priority: Int, message: String, detail: String = "") {
+        let record = AlertRecord(id: UUID(), at: Date(), category: category, priority: priority, message: message, detail: detail, acknowledged: false)
+        history.insert(record, at: 0)
+        if history.count > AlertCenter.historyLimit {
+            history.removeLast(history.count - AlertCenter.historyLimit)
+        }
+        saveHistory()
+    }
+
+    func acknowledge(_ id: UUID) {
+        guard let index = history.firstIndex(where: { $0.id == id }) else { return }
+        if !history[index].acknowledged {
+            history[index].acknowledged = true
+            saveHistory()
+        }
+    }
+
+    func acknowledgeAll() {
+        var changed = false
+        for i in history.indices where !history[i].acknowledged {
+            history[i].acknowledged = true
+            changed = true
+        }
+        if changed { saveHistory() }
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        let snapshot = history
+        let url = AlertCenter.historyURL
+        historyQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     // The synth calls these on the main thread when an utterance ends, so the
@@ -138,24 +215,31 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     // already vibrates once for this; here it speaks.
     func engineScreen(_ state: String) {
         guard state == "ALERT" || state == "WATCH_ALERT" else { return }
-        guard AlertCenter.bool(FieldKeys.speech, default: true) else { return }
         let fresh = Date().timeIntervalSince(matchAt) < 6
-        if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false) {
-            // With the filter on, only a fresh surveillance match is called out.
-            guard fresh, AreaSighting.surveillanceTypes.contains(matchType) else { return }
-        }
+        let message: String
         if fresh {
-            speak("Alert. \(matchText)")
+            message = "Alert. \(matchText)"
         } else {
-            speak("Alert. Look at the Squatcher screen.")
+            message = "Alert. Look at the Squatcher screen."
         }
+        // With the filter on, only a fresh surveillance match is called out.
+        var allowed = true
+        if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false) {
+            allowed = fresh && AreaSighting.surveillanceTypes.contains(matchType)
+        }
+        if allowed {
+            log(category: "detection", priority: 2, message: message, detail: "Firmware screen \(state)")
+        }
+        guard allowed, AlertCenter.bool(FieldKeys.speech, default: true) else { return }
+        speak(message)
     }
 
     // SirenDetector found a siren tone.
     func sirenDetected(pattern: String, level: Double) {
+        let loud = level > -16 ? "Close" : (level > -28 ? "Near" : "Far")
+        log(category: "siren", priority: 2, message: "Siren detected · \(pattern)", detail: "Level \(Int(level.rounded())) dBFS · \(loud) (loudness only)")
         guard AlertCenter.bool(FieldKeys.sirenCallout, default: true) else { return }
         impact.impactOccurred()
-        let loud = level > -16 ? "Close" : (level > -28 ? "Near" : "Far")
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Siren detected. \(pattern). \(loud).")
         }
@@ -171,11 +255,12 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     // The phone came within 200 m of a saved area sighting.
     func knownSpot(type: String, name: String, distance: Double) {
-        guard AlertCenter.bool(FieldKeys.knownSpot, default: true) else { return }
-        notify.notificationOccurred(.warning)
         let meters = distance < 1000
             ? "\(Int(distance.rounded())) meters"
             : String(format: "%.1f km", distance / 1000)
+        log(category: "area", priority: 1, message: "Known \(type) · \(meters)", detail: name.isEmpty ? "Saved area sighting" : "Saved sighting \(name)")
+        guard AlertCenter.bool(FieldKeys.knownSpot, default: true) else { return }
+        notify.notificationOccurred(.warning)
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Known \(type) ahead, \(meters).")
         }
@@ -192,9 +277,10 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     // The tracked device has not been heard for 50 seconds.
     func trackedLost(name: String) {
+        let label = name.isEmpty ? "Tracked device" : name
+        log(category: "tracker", priority: 1, message: "\(label) is out of range", detail: "Not heard for 50 seconds")
         guard AlertCenter.bool(FieldKeys.trackLost, default: true) else { return }
         notify.notificationOccurred(.warning)
-        let label = name.isEmpty ? "Tracked device" : name
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Tracked device lost. \(label).")
         }
@@ -206,6 +292,17 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             hideOn: nil,
             seconds: 8
         )
+    }
+
+    // Free storage fell below 600 MB (checked at most every 6 hours by
+    // FieldMonitor). The banner points at Log > Report, where old scan files
+    // can be deleted.
+    func storageLow(freeText: String) {
+        log(category: "storage", priority: 2, message: "Storage low · \(freeText) free", detail: "Free space is below 600 MB. Delete old scan files in Log > Report.")
+        presentBanner(text: "Storage low · \(freeText)", symbol: "externaldrive.badge.exclamationmark", tint: Theme.coral, target: .log, hideOn: nil, seconds: 9)
+        if AlertCenter.bool(FieldKeys.speech, default: true) {
+            speak("Storage is low. Delete old scan files in Log Report.")
+        }
     }
 
     func presentBanner(text: String, symbol: String, tint: Color, target: AppTab?, hideOn: AppTab?, seconds: Double) {
@@ -395,6 +492,7 @@ final class FieldMonitor: ObservableObject {
     private var lastReminded: [String: Date] = [:]
     private var trackedSeen: Date?
     private var trackedLostNotified = false
+    private var lastStorageWarn = Date.distantPast
 
     init(ble: BleManager, location: LocationManager, area: AreaSightingsStore, wifi: WifiLanScanner, alert: AlertCenter) {
         self.ble = ble
@@ -520,6 +618,11 @@ final class FieldMonitor: ObservableObject {
            let bytes = values.volumeAvailableCapacityForImportantUsage, bytes > 0 {
             let text = String(format: "%.1f GB free", Double(bytes) / 1_073_741_824.0)
             if freeStorageText != text { freeStorageText = text }
+            let now = Date()
+            if bytes < 600_000_000, now.timeIntervalSince(lastStorageWarn) > 6 * 3600 {
+                lastStorageWarn = now
+                alert.storageLow(freeText: text)
+            }
         } else if freeStorageText != "—" {
             freeStorageText = "—"
         }

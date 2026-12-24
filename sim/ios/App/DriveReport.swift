@@ -118,7 +118,7 @@ enum DriveReportBuilder {
         stamp.timeStyle = .short
         lines.append("SQUATCHER DRIVE REPORT")
         lines.append("Generated: \(stamp.string(from: now))")
-        lines.append("App: Squatcher 1.56.0 (SquatchWatch 1.56.0)")
+        lines.append("App: Squatcher \(AppInfo.version) (SquatchWatch \(AppInfo.firmware))")
         lines.append("")
 
         // Detections from the firmware log.
@@ -242,11 +242,15 @@ struct DriveReportView: View {
     @ObservedObject var area: AreaSightingsStore
     @ObservedObject var siren: SirenLogStore
     @ObservedObject var wifi: WifiLanScanner
+    @ObservedObject var store: ObservationStore
 
     @AppStorage(FieldKeys.retentionDays) private var retention = 30
     @AppStorage(FieldKeys.lightLog) private var lightLog = false
+    @AppStorage(FieldKeys.reportKind) private var kindRaw = ReportKind.daily.rawValue
+    @AppStorage(FieldKeys.reportFormat) private var formatRaw = ReportFormat.text.rawValue
 
     @State private var reportLines: [String] = []
+    @State private var building = false
     @State private var reportURL: URL?
     @State private var storageText = ""
     @State private var confirmDelete = false
@@ -276,6 +280,9 @@ struct DriveReportView: View {
         .onAppear { rebuild() }
         .onChange(of: log.rowCount) { _ in refreshStorage() }
         .onChange(of: scanLog.sessions.count) { _ in refreshStorage() }
+        .onChange(of: kindRaw) { _ in rebuild() }
+        .onChange(of: formatRaw) { _ in rebuild() }
+        .onChange(of: store.ready) { _ in rebuild() }
         .confirmationDialog(
             "Delete scan files older than \(retention) days?",
             isPresented: $confirmDelete,
@@ -321,6 +328,8 @@ struct DriveReportView: View {
                 glanceRow("Area list", area.sightings.isEmpty ? "No saved sightings" : "\(area.sightings.count) saved")
                 RowDivider()
                 glanceRow("Wi-Fi scan", wifi.onWifi ? "\(wifi.devices.count) devices · \(wifi.devices.filter { $0.flagged }.count) flagged" : "Not on Wi-Fi")
+                RowDivider()
+                glanceRow("History store", "\(store.stats.observations) observations · \(store.stats.profiles) profiles · \(store.stats.matches) matched groups")
             }
         }
     }
@@ -345,27 +354,61 @@ struct DriveReportView: View {
 
     private var reportPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(icon: "list.clipboard", tint: Theme.mint, title: "Drive report")
+            SectionHeader(icon: "list.clipboard", tint: Theme.mint, title: "Reporting center", trailing: reportFormat.title)
             Panel {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(reportLines.prefix(36).joined(separator: "\n"))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(ReportKind.allCases) { kind in
+                                SelectChip(title: kind.title, systemImage: kind.symbol, selected: reportKind == kind) {
+                                    kindRaw = kind.rawValue
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                    HStack(spacing: 8) {
+                        Text("FORMAT")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.7)
+                            .foregroundColor(Theme.textTertiary)
+                        ForEach(ReportFormat.allCases) { format in
+                            SelectChip(title: format.title, selected: reportFormat == format) {
+                                formatRaw = format.rawValue
+                            }
+                        }
+                        Spacer(minLength: 6)
+                        if building {
+                            Text("Building...")
+                                .font(.caption)
+                                .foregroundColor(Theme.textTertiary)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+                RowDivider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(reportLines.prefix(40).joined(separator: "\n"))
                         .font(.system(size: 11, weight: .regular, design: .monospaced))
                         .foregroundColor(Theme.textSecondary)
                         .lineSpacing(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
-                    if reportLines.count > 36 {
-                        Text("\(reportLines.count - 36) more lines in the shared report.")
+                    if reportLines.count > 40 {
+                        Text("\(reportLines.count - 40) more lines in the shared report.")
                             .font(.caption)
                             .foregroundColor(Theme.textTertiary)
                     }
                 }
                 .padding(Metrics.rowPadding)
-                if let url = reportURL {
-                    RowDivider()
-                    HStack(spacing: 10) {
+                RowDivider()
+                HStack(spacing: 10) {
+                    if let url = reportURL {
                         ShareLink(item: url) {
-                            Label("Share drive report", systemImage: "square.and.arrow.up")
+                            Label("Share \(reportFormat.title) report", systemImage: "square.and.arrow.up")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(Theme.onAccent)
                                 .frame(maxWidth: .infinity)
@@ -373,15 +416,19 @@ struct DriveReportView: View {
                                 .background(Theme.mint, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .contentShape(Rectangle())
                         }
-                        SmallButton(title: "Rebuild", systemImage: "arrow.clockwise", tint: Theme.sky) {
-                            rebuild()
-                        }
-                        .accessibilityLabel("Rebuild the drive report from current data")
+                    } else {
+                        Text("Report file not ready.")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textTertiary)
                     }
-                    .padding(Metrics.rowPadding)
+                    SmallButton(title: "Rebuild", systemImage: "arrow.clockwise", tint: Theme.sky) {
+                        rebuild()
+                    }
+                    .accessibilityLabel("Rebuild the report from current data")
                 }
+                .padding(Metrics.rowPadding)
             }
-            NoteText("The report lists today's detections, scan sessions, flagged devices, the joined Wi-Fi network, saved area sightings and siren events. It is saved in SquachWatch-Logs/Reports.")
+            NoteText("Every report is built from real stored records and saved in SquachWatch-Logs/Reports. Daily is the drive report; Bluetooth, Wi-Fi, Siren, Area and Weekly come from the history store. Each report ends with its data limits.")
         }
     }
 
@@ -527,11 +574,53 @@ struct DriveReportView: View {
 
     // MARK: Actions
 
+    private var reportKind: ReportKind { ReportKind(rawValue: kindRaw) ?? .daily }
+    private var reportFormat: ReportFormat { ReportFormat(rawValue: formatRaw) ?? .text }
+
     private func rebuild() {
         siren.refreshToday()
         scanLog.refresh()
-        reportLines = DriveReportBuilder.build(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi)
-        reportURL = DriveReport.writeReport(reportLines.joined(separator: "\n") + "\n")
+        let now = Date()
+        let kind = reportKind
+        let format = reportFormat
+
+        var extras = ReportExtras()
+        var drive = DriveReportBuilder.build(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi)
+        if drive.count > 4, drive[0].hasPrefix("SQUATCHER DRIVE REPORT") {
+            drive.removeFirst(4)
+        }
+        while let last = drive.last, last.trimmingCharacters(in: .whitespaces).isEmpty || last == "END OF REPORT" {
+            drive.removeLast()
+        }
+        extras.driveLines = drive
+        extras.areaTotal = area.sightings.count
+        extras.areaToday = area.sightings.filter { Calendar.current.isDateInToday($0.lastSeen) }.count
+        extras.areaLines = area.sightings.prefix(60).map { s in
+            "\(s.type)  \(s.displayName)  best \(s.bestRssi) dBm  last \(DetectionLogStore.zonedTime(s.lastSeen))  (\(String(format: "%.5f", s.lat)), \(String(format: "%.5f", s.lon)))"
+        }
+        extras.sirenTodayCount = siren.todayCount
+        extras.sirenTodaySeconds = siren.todaySeconds
+        extras.sirenEventLines = siren.todayEvents.map { e in
+            "\(SirenLogStore.clock(e.start))  \(e.pattern)  \(String(format: "%.1f", e.duration)) s  peak \(String(format: "%.1f", e.peakDb)) dBFS  \(e.proximity)"
+        }
+        extras.wifiOn = wifi.onWifi
+        extras.wifiNetwork = wifi.networkText
+        extras.wifiHosts = wifi.devices.count
+        extras.wifiFlagged = wifi.devices.filter { $0.flagged }.count
+        extras.wifiLines = wifi.devices.prefix(40).map { d in
+            "\(d.flagged ? d.type + " " : "")\(d.name)  \(d.ip)  \(d.flagged ? d.vendor : d.kind)  \(d.services)"
+        }
+        extras.scanSessionsToday = todayScans.count
+        extras.scanLines = todayScans.map { s in
+            "\(s.titleText)  \(s.stateText)  \(SummaryEngine.plural(s.adverts, "advert"))  \(SummaryEngine.plural(s.devices.count, "device"))"
+        }
+
+        building = true
+        ReportCenter.make(kind: kind, extras: extras, store: store, now: now) { doc in
+            self.building = false
+            self.reportLines = doc.text().split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            self.reportURL = ReportCenter.write(doc, format: format, now: now)
+        }
         areaFileExists = FileManager.default.fileExists(atPath: area.fileURL.path)
         refreshStorage()
     }

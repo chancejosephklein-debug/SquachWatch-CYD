@@ -61,7 +61,7 @@ struct ContentView: View {
                         FieldBannerOverlay(alert: model.alert, engine: model.engine, selectedTab: $selectedTab)
                     }
                     .sheet(isPresented: $showTester) {
-                        TesterTab(engine: model.engine, onTriggered: {
+                        TesterTab(model: model, onTriggered: {
                             showTester = false
                             selectedTab = .watch
                         }, onClose: {

@@ -14,9 +14,29 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Core logic tests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sqwtests
+          xcrun swiftc -O \
+            sim/ios/App/Core/ObservationCore.swift \
+            sim/ios/App/Core/SirenAnalyzer.swift \
+            sim/ios/App/Core/AnalysisCore.swift \
+            sim/ios/App/Core/ReportCore.swift \
+            sim/ios/App/Core/SignatureCatalog.swift \
+            sim/ios/Tests/CoreTests/main.swift \
+            -o /tmp/sqwtests/coretests
+          /tmp/sqwtests/coretests
       - name: Build unsigned IPA
         working-directory: sim/ios
-        run: bash build_unsigned_ipa.sh
+        run: bash build_unsigned_ipa.sh 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-log
+          path: sim/ios/build.log
+          if-no-files-found: ignore
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:

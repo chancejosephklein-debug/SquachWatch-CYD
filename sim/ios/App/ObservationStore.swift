@@ -1,0 +1,986 @@
+import Foundation
+import Combine
+import SQLite3
+
+// Local history database on the phone: one SQLite file in Application
+// Support/SquachWatch/intelligence.sqlite. It stores typed observations
+// (Bluetooth, Wi-Fi hosts, siren events) and the profiles built from them,
+// and it imports older CSV detection and siren logs once on first launch.
+//
+// All SQLite work runs on one serial utility queue. The UI never blocks on
+// it: writes are batched, reading methods call back on the main thread.
+// CSV logs stay the source of truth for detections and scans and are never
+// changed or deleted by this store.
+
+private let sqwSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+struct StoreStats: Equatable {
+    var observations = 0
+    var profiles = 0
+    var bleGroups = 0
+    var matches = 0
+    var wifiHosts = 0
+    var sirenEvents = 0
+    var testRows = 0
+    var todayAdverts = 0
+    var todayGroups = 0
+    var todayMatches = 0
+    var schemaVersion = 0
+    var databaseBytes = 0
+    var lastError = ""
+}
+
+// What the history knows about one app device address.
+struct DeviceHistory: Equatable {
+    var records = 0
+    var sessions = 0
+    var adverts = 0
+    var firstSeen: Date?
+    var lastSeen: Date?
+    var bestRssi: Int?
+    var otherAddresses = 0
+}
+
+final class ObservationStore: ObservableObject {
+    @Published private(set) var stats = StoreStats()
+    @Published private(set) var profiles: [ObservationProfile] = []
+    @Published private(set) var ready = false
+    @Published private(set) var lastUpdated: Date?
+
+    private let queue = DispatchQueue(label: "com.squachwatch.obsdb", qos: .utility)
+    private let lock = NSLock()
+    private var db: OpaquePointer?
+    private let path: String
+    private let folder: URL
+    private var pending: [String: ObservationRecord] = [:]
+    private var timer: DispatchSourceTimer?
+    private var started = false
+    private var queueError = ""
+
+    // Live capture state. Main thread only.
+    private var liveSession = ""
+    private var liveTotals: [String: Int] = [:]
+    private var lastAdverts: [String: Int] = [:]
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd"
+        return f
+    }()
+
+    private static let schemaV1 = """
+    BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS observations(
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        source TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'production',
+        first_ts REAL NOT NULL,
+        last_ts REAL NOT NULL,
+        count INTEGER NOT NULL DEFAULT 1,
+        best_rssi INTEGER,
+        last_rssi INTEGER,
+        lat REAL, lon REAL, acc REAL,
+        device_key TEXT NOT NULL DEFAULT '',
+        session_key TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        sig_type TEXT NOT NULL DEFAULT '',
+        sig_title TEXT NOT NULL DEFAULT '',
+        sig_vendor TEXT NOT NULL DEFAULT '',
+        sig_grade TEXT NOT NULL DEFAULT '',
+        conf_level TEXT NOT NULL DEFAULT '',
+        match_score INTEGER NOT NULL DEFAULT 0,
+        match_factors TEXT NOT NULL DEFAULT '',
+        quality TEXT NOT NULL DEFAULT '',
+        quality_notes TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        fingerprint TEXT NOT NULL DEFAULT '',
+        raw_ref TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        metric REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_obs_last ON observations(last_ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_kind_last ON observations(kind, last_ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_device ON observations(device_key);
+    CREATE INDEX IF NOT EXISTS idx_obs_fp ON observations(fingerprint);
+    CREATE INDEX IF NOT EXISTS idx_obs_type ON observations(sig_type);
+    CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS profiles(
+        id TEXT PRIMARY KEY,
+        profile_key TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        sig_type TEXT NOT NULL DEFAULT '',
+        first_ts REAL NOT NULL,
+        last_ts REAL NOT NULL,
+        observations INTEGER NOT NULL DEFAULT 0,
+        adverts INTEGER NOT NULL DEFAULT 0,
+        sessions INTEGER NOT NULL DEFAULT 0,
+        best_rssi INTEGER,
+        conf_level TEXT NOT NULL DEFAULT '',
+        updated_ts REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_profiles_last ON profiles(last_ts);
+    PRAGMA user_version = 1;
+    COMMIT;
+    """
+
+    init() {
+        let fm = FileManager.default
+        let appSupport = (try? fm.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )) ?? fm.temporaryDirectory
+        folder = appSupport.appendingPathComponent("SquachWatch", isDirectory: true)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        path = folder.appendingPathComponent("intelligence.sqlite").path
+    }
+
+    deinit {
+        timer?.cancel()
+    }
+
+    // MARK: - Lifecycle
+
+    func start() {
+        guard !started else { return }
+        started = true
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.openAndMigrate()
+            self.backfillLegacyIfNeeded()
+            self.flushOnQueue()
+            self.refreshOnQueue()
+            DispatchQueue.main.async {
+                self.ready = true
+                self.lastUpdated = Date()
+            }
+        }
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(400))
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.flushOnQueue()
+            self.refreshOnQueue()
+        }
+        source.resume()
+        timer = source
+    }
+
+    private func openAndMigrate() {
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        if sqlite3_open_v2(path, &handle, flags, nil) != SQLITE_OK {
+            if let h = handle { sqlite3_close(h) }
+            setQueueError("Could not open the history database.")
+            return
+        }
+        db = handle
+        exec("PRAGMA journal_mode=WAL;")
+        exec("PRAGMA synchronous=NORMAL;")
+        exec("PRAGMA busy_timeout=2000;")
+        let version = queryInt("PRAGMA user_version;")
+        if version < 1 {
+            if !exec(ObservationStore.schemaV1) {
+                exec("ROLLBACK;")
+            }
+        }
+        // Schema version 2 and later: add one migration block per version here
+        // and raise AppInfo.dbSchema.
+    }
+
+    // MARK: - Capture (main thread)
+
+    // Called every two seconds with the live device list. Counts are tracked
+    // per session so each row holds the number of adverts that session heard.
+    func captureBle(devices: [BleDevice], fix: (lat: Double, lon: Double, acc: Double)?, sessionKey: String) {
+        guard started else { return }
+        let key = sessionKey.isEmpty ? "live" : sessionKey
+        if key != liveSession {
+            liveSession = key
+            liveTotals = [:]
+            lastAdverts = [:]
+        }
+        let origin: ObservationOrigin = TesterMarker.recent() ? .test : .production
+        var batch: [ObservationRecord] = []
+        for device in devices {
+            let prev = lastAdverts[device.id] ?? 0
+            let delta = device.adverts >= prev ? device.adverts - prev : device.adverts
+            lastAdverts[device.id] = device.adverts
+            let total = (liveTotals[device.id] ?? 0) + max(0, delta)
+            if total <= 0 { continue }
+            liveTotals[device.id] = total
+            let factors = ClassificationScorer.factors(
+                mfgId: device.mfgId,
+                mfgName: device.mfgName,
+                services: device.servicesText,
+                name: device.name,
+                hint: device.hint
+            )
+            let classification = device.match.map { match in
+                ClassificationScorer.make(
+                    type: match.type,
+                    title: match.title,
+                    vendor: match.vendor,
+                    grade: match.conf,
+                    factors: factors
+                )
+            }
+            let quality = QualityAssessor.assess(
+                rssi: device.rssi,
+                acc: fix?.acc,
+                count: device.adverts,
+                hasLocation: fix != nil
+            )
+            let type = device.match?.type ?? ""
+            let fp = Fingerprint.ble(
+                type: type,
+                mfgId: device.mfgId,
+                services: device.servicesText,
+                name: device.name
+            )
+            batch.append(ObservationRecord(
+                id: "ble:" + device.id + ":" + key,
+                kind: .ble,
+                source: .bluetooth,
+                origin: origin,
+                firstSeen: device.firstSeen,
+                lastSeen: device.seen,
+                count: total,
+                bestRssi: device.bestRssi,
+                lastRssi: device.rssi,
+                lat: fix?.lat,
+                lon: fix?.lon,
+                acc: fix?.acc,
+                deviceKey: device.id,
+                sessionKey: key,
+                name: device.name,
+                category: device.category.rawValue,
+                classification: classification,
+                quality: quality,
+                fingerprint: fp,
+                rawRef: "session:" + key,
+                note: device.hint
+            ))
+        }
+        guard !batch.isEmpty else { return }
+        lock.lock()
+        for record in batch {
+            if let old = pending[record.id] {
+                pending[record.id] = ObservationStore.merge(old, record)
+            } else {
+                pending[record.id] = record
+            }
+        }
+        lock.unlock()
+    }
+
+    // Called on the main thread when a joined-network sweep publishes its
+    // host list. One row per host per day; fields update in place.
+    func captureWifi(devices: [WifiLanDevice]) {
+        guard started else { return }
+        let now = Date()
+        let day = ObservationStore.dayFormatter.string(from: now)
+        var batch: [ObservationRecord] = []
+        for device in devices {
+            var factors: [String] = ["Wi-Fi host " + device.ip]
+            if !device.services.isEmpty { factors.append("Services " + device.services) }
+            if !device.reason.isEmpty { factors.append("Rule " + device.reason) }
+            let classification = device.flagged
+                ? ClassificationScorer.make(
+                    type: device.type,
+                    title: device.heading.isEmpty ? device.kind : device.heading,
+                    vendor: device.vendor,
+                    grade: device.conf,
+                    factors: factors
+                )
+                : nil
+            batch.append(ObservationRecord(
+                id: "wifi:" + device.ip + ":" + day,
+                kind: .wifiHost,
+                source: .wifi,
+                origin: .production,
+                firstSeen: device.firstSeen,
+                lastSeen: device.lastSeen,
+                count: 1,
+                deviceKey: device.ip,
+                sessionKey: day,
+                name: device.name.isEmpty ? device.ip : device.name,
+                category: device.kind,
+                classification: classification,
+                quality: ObservationQuality(label: classification == nil ? "Good" : "Fair", notes: device.evidence.isEmpty ? [] : [device.evidence]),
+                fingerprint: "",
+                rawRef: "wifi:" + day,
+                note: device.subtitle
+            ))
+        }
+        guard !batch.isEmpty else { return }
+        lock.lock()
+        for record in batch {
+            if let old = pending[record.id] {
+                pending[record.id] = ObservationStore.merge(old, record)
+            } else {
+                pending[record.id] = record
+            }
+        }
+        lock.unlock()
+    }
+
+    func recordSiren(_ event: SirenEvent) {
+        guard started else { return }
+        let hasFix = event.lat != nil && event.lon != nil
+        let note = String(format: "%.1f s · peak %.1f dBFS", event.duration, event.peakDb)
+        enqueue(ObservationRecord(
+            id: "siren:" + event.id.uuidString,
+            kind: .siren,
+            source: .audio,
+            origin: .production,
+            firstSeen: event.start,
+            lastSeen: event.end,
+            count: 1,
+            lat: event.lat,
+            lon: event.lon,
+            acc: event.acc,
+            name: event.pattern,
+            category: event.proximity,
+            quality: QualityAssessor.assess(rssi: nil, acc: event.acc, count: 1, hasLocation: hasFix),
+            fingerprint: "",
+            rawRef: "siren",
+            note: note,
+            metric: event.duration
+        ))
+    }
+
+    private func enqueue(_ record: ObservationRecord) {
+        lock.lock()
+        if let old = pending[record.id] {
+            pending[record.id] = ObservationStore.merge(old, record)
+        } else {
+            pending[record.id] = record
+        }
+        lock.unlock()
+    }
+
+    private static func merge(_ old: ObservationRecord, _ new: ObservationRecord) -> ObservationRecord {
+        var m = old
+        m.firstSeen = min(old.firstSeen, new.firstSeen)
+        m.lastSeen = max(old.lastSeen, new.lastSeen)
+        m.count = max(old.count, new.count)
+        if let best = new.bestRssi {
+            m.bestRssi = min(old.bestRssi ?? best, best)
+        }
+        if let last = new.lastRssi { m.lastRssi = last }
+        if let lat = new.lat, let lon = new.lon {
+            m.lat = lat
+            m.lon = lon
+            m.acc = new.acc
+        }
+        if !new.name.isEmpty { m.name = new.name }
+        if !new.category.isEmpty { m.category = new.category }
+        if let cls = new.classification {
+            if old.classification == nil || cls.score >= (old.classification?.score ?? 0) {
+                m.classification = cls
+            }
+        }
+        if !new.quality.notes.isEmpty || m.quality.notes.isEmpty {
+            m.quality = new.quality
+        }
+        if !new.fingerprint.isEmpty { m.fingerprint = new.fingerprint }
+        if !new.rawRef.isEmpty { m.rawRef = new.rawRef }
+        if !new.note.isEmpty { m.note = new.note }
+        if let metric = new.metric { m.metric = metric }
+        return m
+    }
+
+    // MARK: - Queries
+
+    func loadRecent(limit: Int = 12, completion: @escaping ([ObservationRecord]) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else { return }
+            let records = self.recentOnQueue(limit: limit)
+            DispatchQueue.main.async { completion(records) }
+        }
+    }
+
+    func history(deviceKey: String, fingerprint: String, completion: @escaping (DeviceHistory) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else { return }
+            var h = DeviceHistory()
+            if let stmt = self.prepare("SELECT COUNT(*), COALESCE(SUM(count), 0), MIN(first_ts), MAX(last_ts), MIN(best_rssi), COUNT(DISTINCT CASE WHEN session_key <> '' THEN session_key END) FROM observations WHERE kind = 'ble' AND device_key = ? AND origin = 'production';") {
+                defer { sqlite3_finalize(stmt) }
+                self.bindText(stmt, 1, deviceKey)
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    h.records = self.colInt(stmt, 0)
+                    h.adverts = self.colInt(stmt, 1)
+                    let first = self.colDouble(stmt, 2)
+                    let last = self.colDouble(stmt, 3)
+                    h.firstSeen = first > 0 ? Date(timeIntervalSince1970: first) : nil
+                    h.lastSeen = last > 0 ? Date(timeIntervalSince1970: last) : nil
+                    h.bestRssi = self.colOptInt(stmt, 4)
+                    h.sessions = self.colInt(stmt, 5)
+                }
+            }
+            if !fingerprint.isEmpty {
+                if let stmt = self.prepare("SELECT COUNT(DISTINCT device_key) FROM observations WHERE kind = 'ble' AND fingerprint = ? AND device_key <> '' AND device_key <> ? AND origin = 'production';") {
+                    defer { sqlite3_finalize(stmt) }
+                    self.bindText(stmt, 1, fingerprint)
+                    self.bindText(stmt, 2, deviceKey)
+                    if sqlite3_step(stmt) == SQLITE_ROW {
+                        h.otherAddresses = self.colInt(stmt, 0)
+                    }
+                }
+            }
+            DispatchQueue.main.async { completion(h) }
+        }
+    }
+
+    func summary(window: PeriodWindow, now: Date = Date(), completion: @escaping (AnalysisStats) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else { return }
+            let stats = self.buildSummary(bounds: window.bounds(now: now))
+            DispatchQueue.main.async { completion(stats) }
+        }
+    }
+
+    func deleteTestRows(completion: @escaping (Int) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else { return }
+            let before = self.queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'test';")
+            if before > 0 {
+                self.exec("DELETE FROM observations WHERE origin = 'test';")
+                self.rebuildProfilesOnQueue()
+            }
+            self.refreshOnQueue()
+            DispatchQueue.main.async { completion(before) }
+        }
+    }
+
+    // MARK: - Queue internals
+
+    private func setQueueError(_ message: String) {
+        queueError = message
+    }
+
+    @discardableResult
+    private func exec(_ sql: String) -> Bool {
+        guard let db = db else { return false }
+        var err: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK {
+            let msg = err.map { String(cString: $0) } ?? "sqlite error"
+            sqlite3_free(err)
+            queueError = msg
+            return false
+        }
+        return true
+    }
+
+    private func prepare(_ sql: String) -> OpaquePointer? {
+        guard let db = db else { return nil }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK {
+            queueError = String(cString: sqlite3_errmsg(db))
+            if let stmt = stmt { sqlite3_finalize(stmt) }
+            return nil
+        }
+        return stmt
+    }
+
+    private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
+        sqlite3_bind_text(stmt, index, value, -1, sqwSQLiteTransient)
+    }
+
+    private func bindOptInt(_ stmt: OpaquePointer?, _ index: Int32, _ value: Int?) {
+        if let value = value {
+            sqlite3_bind_int64(stmt, index, Int64(value))
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptDouble(_ stmt: OpaquePointer?, _ index: Int32, _ value: Double?) {
+        if let value = value {
+            sqlite3_bind_double(stmt, index, value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func colText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+        guard let raw = sqlite3_column_text(stmt, index) else { return "" }
+        return String(cString: UnsafeRawPointer(raw).assumingMemoryBound(to: CChar.self))
+    }
+
+    private func colDouble(_ stmt: OpaquePointer?, _ index: Int32) -> Double {
+        sqlite3_column_double(stmt, index)
+    }
+
+    private func colInt(_ stmt: OpaquePointer?, _ index: Int32) -> Int {
+        Int(sqlite3_column_int64(stmt, index))
+    }
+
+    private func colOptInt(_ stmt: OpaquePointer?, _ index: Int32) -> Int? {
+        sqlite3_column_type(stmt, index) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, index))
+    }
+
+    private func colOptDouble(_ stmt: OpaquePointer?, _ index: Int32) -> Double? {
+        sqlite3_column_type(stmt, index) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, index)
+    }
+
+    private func queryInt(_ sql: String) -> Int {
+        guard let stmt = prepare(sql) else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return colInt(stmt, 0)
+        }
+        return 0
+    }
+
+    private func queryDouble(_ sql: String) -> Double {
+        guard let stmt = prepare(sql) else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return colDouble(stmt, 0)
+        }
+        return 0
+    }
+
+    private func metaValue(_ key: String) -> String {
+        guard let stmt = prepare("SELECT v FROM meta WHERE k = ?;") else { return "" }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, key)
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return colText(stmt, 0)
+        }
+        return ""
+    }
+
+    private func setMeta(_ key: String, _ value: String) {
+        guard let stmt = prepare("INSERT INTO meta(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v;") else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, key)
+        bindText(stmt, 2, value)
+        _ = sqlite3_step(stmt)
+    }
+
+    private func flushOnQueue() {
+        guard db != nil else { return }
+        lock.lock()
+        let batch = pending
+        pending.removeAll()
+        lock.unlock()
+        guard !batch.isEmpty else { return }
+        if !exec("BEGIN IMMEDIATE;") {
+            requeue(batch)
+            return
+        }
+        var ok = true
+        for record in batch.values {
+            if !upsert(record) {
+                ok = false
+                break
+            }
+        }
+        guard ok, exec("COMMIT;") else {
+            exec("ROLLBACK;")
+            requeue(batch)
+            return
+        }
+        rebuildProfilesOnQueue()
+    }
+
+    private func requeue(_ batch: [String: ObservationRecord]) {
+        lock.lock()
+        for (key, value) in batch where pending[key] == nil {
+            pending[key] = value
+        }
+        lock.unlock()
+    }
+
+    private func upsert(_ r: ObservationRecord) -> Bool {
+        let columns = [
+            "id", "kind", "source", "origin", "first_ts", "last_ts", "count",
+            "best_rssi", "last_rssi", "lat", "lon", "acc", "device_key", "session_key",
+            "name", "category", "sig_type", "sig_title", "sig_vendor", "sig_grade",
+            "conf_level", "match_score", "match_factors", "quality", "quality_notes",
+            "status", "fingerprint", "raw_ref", "note", "metric",
+        ]
+        let marks = Array(repeating: "?", count: columns.count).joined(separator: ",")
+        let sql = """
+        INSERT INTO observations (\(columns.joined(separator: ","))) VALUES (\(marks))
+        ON CONFLICT(id) DO UPDATE SET
+          first_ts = MIN(observations.first_ts, excluded.first_ts),
+          last_ts = MAX(observations.last_ts, excluded.last_ts),
+          count = MAX(observations.count, excluded.count),
+          best_rssi = CASE WHEN observations.best_rssi IS NULL THEN excluded.best_rssi WHEN excluded.best_rssi IS NULL THEN observations.best_rssi ELSE MIN(observations.best_rssi, excluded.best_rssi) END,
+          last_rssi = COALESCE(excluded.last_rssi, observations.last_rssi),
+          lat = COALESCE(excluded.lat, observations.lat),
+          lon = COALESCE(excluded.lon, observations.lon),
+          acc = COALESCE(excluded.acc, observations.acc),
+          name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE observations.name END,
+          category = CASE WHEN excluded.category <> '' THEN excluded.category ELSE observations.category END,
+          sig_type = CASE WHEN excluded.sig_type <> '' THEN excluded.sig_type ELSE observations.sig_type END,
+          sig_title = CASE WHEN excluded.sig_title <> '' THEN excluded.sig_title ELSE observations.sig_title END,
+          sig_vendor = CASE WHEN excluded.sig_vendor <> '' THEN excluded.sig_vendor ELSE observations.sig_vendor END,
+          sig_grade = CASE WHEN excluded.sig_grade <> '' THEN excluded.sig_grade ELSE observations.sig_grade END,
+          conf_level = CASE WHEN excluded.conf_level <> '' AND excluded.conf_level <> 'unknown' THEN excluded.conf_level ELSE observations.conf_level END,
+          match_score = MAX(observations.match_score, excluded.match_score),
+          match_factors = CASE WHEN excluded.match_factors <> '' THEN excluded.match_factors ELSE observations.match_factors END,
+          quality = CASE WHEN excluded.quality <> '' THEN excluded.quality ELSE observations.quality END,
+          quality_notes = CASE WHEN excluded.quality_notes <> '' THEN excluded.quality_notes ELSE observations.quality_notes END,
+          fingerprint = CASE WHEN excluded.fingerprint <> '' THEN excluded.fingerprint ELSE observations.fingerprint END,
+          raw_ref = CASE WHEN excluded.raw_ref <> '' THEN excluded.raw_ref ELSE observations.raw_ref END,
+          note = CASE WHEN excluded.note <> '' THEN excluded.note ELSE observations.note END,
+          metric = COALESCE(excluded.metric, observations.metric)
+        """
+        guard let stmt = prepare(sql) else { return false }
+        defer { sqlite3_finalize(stmt) }
+        var idx: Int32 = 1
+        func slot() -> Int32 {
+            defer { idx += 1 }
+            return idx
+        }
+        let cls = r.classification
+        bindText(stmt, slot(), r.id)
+        bindText(stmt, slot(), r.kind.rawValue)
+        bindText(stmt, slot(), r.source.rawValue)
+        bindText(stmt, slot(), r.origin.rawValue)
+        sqlite3_bind_double(stmt, slot(), r.firstSeen.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, slot(), r.lastSeen.timeIntervalSince1970)
+        sqlite3_bind_int64(stmt, slot(), Int64(r.count))
+        bindOptInt(stmt, slot(), r.bestRssi)
+        bindOptInt(stmt, slot(), r.lastRssi)
+        bindOptDouble(stmt, slot(), r.lat)
+        bindOptDouble(stmt, slot(), r.lon)
+        bindOptDouble(stmt, slot(), r.acc)
+        bindText(stmt, slot(), r.deviceKey)
+        bindText(stmt, slot(), r.sessionKey)
+        bindText(stmt, slot(), r.name)
+        bindText(stmt, slot(), r.category)
+        bindText(stmt, slot(), cls?.type ?? "")
+        bindText(stmt, slot(), cls?.title ?? "")
+        bindText(stmt, slot(), cls?.vendor ?? "")
+        bindText(stmt, slot(), cls?.grade ?? "")
+        bindText(stmt, slot(), cls?.level.rawValue ?? "")
+        sqlite3_bind_int64(stmt, slot(), Int64(cls?.score ?? 0))
+        bindText(stmt, slot(), (cls?.factors ?? []).joined(separator: "\n"))
+        bindText(stmt, slot(), r.quality.label)
+        bindText(stmt, slot(), r.quality.notes.joined(separator: "\n"))
+        bindText(stmt, slot(), r.status)
+        bindText(stmt, slot(), r.fingerprint)
+        bindText(stmt, slot(), r.rawRef)
+        bindText(stmt, slot(), r.note)
+        bindOptDouble(stmt, slot(), r.metric)
+        if sqlite3_step(stmt) != SQLITE_DONE {
+            if let db = db {
+                queueError = String(cString: sqlite3_errmsg(db))
+            }
+            return false
+        }
+        return true
+    }
+
+    private func rebuildProfilesOnQueue() {
+        guard db != nil else { return }
+        let levelExpr = """
+        CASE MAX(CASE conf_level WHEN 'exact' THEN 5 WHEN 'strong' THEN 4 WHEN 'partial' THEN 3 WHEN 'weak' THEN 2 ELSE 1 END)
+          WHEN 5 THEN 'exact' WHEN 4 THEN 'strong' WHEN 3 THEN 'partial' WHEN 2 THEN 'weak' ELSE 'unknown' END
+        """
+        let insert = """
+        INSERT INTO profiles(id, profile_key, label, sig_type, first_ts, last_ts, observations, adverts, sessions, best_rssi, conf_level, updated_ts)
+        SELECT 'p:' || device_key, device_key,
+          COALESCE(MAX(CASE WHEN name <> '' THEN name END), MAX(CASE WHEN sig_title <> '' THEN sig_title END), 'Unnamed device'),
+          COALESCE(MAX(CASE WHEN sig_type <> '' THEN sig_type END), ''),
+          MIN(first_ts), MAX(last_ts), COUNT(*), SUM(count),
+          COUNT(DISTINCT CASE WHEN session_key <> '' THEN session_key END),
+          MIN(best_rssi), \(levelExpr), ?
+        FROM observations
+        WHERE kind = 'ble' AND device_key <> '' AND origin = 'production'
+        GROUP BY device_key;
+        """
+        if !exec("BEGIN IMMEDIATE;") { return }
+        var ok = exec("DELETE FROM profiles;")
+        if ok, let stmt = prepare(insert) {
+            bindOptDouble(stmt, 1, Date().timeIntervalSince1970)
+            ok = sqlite3_step(stmt) == SQLITE_DONE
+            sqlite3_finalize(stmt)
+        } else {
+            ok = false
+        }
+        if ok {
+            if !exec("COMMIT;") { exec("ROLLBACK;") }
+        } else {
+            exec("ROLLBACK;")
+        }
+    }
+
+    private func refreshOnQueue() {
+        guard db != nil else { return }
+        var s = StoreStats()
+        s.schemaVersion = queryInt("PRAGMA user_version;")
+        s.observations = queryInt("SELECT COUNT(*) FROM observations;")
+        s.profiles = queryInt("SELECT COUNT(*) FROM profiles;")
+        let keyExpr = "CASE WHEN device_key <> '' THEN 'd' || device_key WHEN fingerprint <> '' THEN 'f' || fingerprint ELSE NULL END"
+        s.bleGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble';")
+        s.matches = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
+        s.wifiHosts = queryInt("SELECT COUNT(DISTINCT device_key) FROM observations WHERE kind = 'wifi_host';")
+        s.sirenEvents = queryInt("SELECT COUNT(*) FROM observations WHERE kind = 'siren';")
+        s.testRows = queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'test';")
+        let dayStart = Int64(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
+        s.todayAdverts = queryInt("SELECT COALESCE(SUM(count), 0) FROM observations WHERE kind = 'ble' AND last_ts >= \(dayStart);")
+        s.todayGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND last_ts >= \(dayStart);")
+        s.todayMatches = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND last_ts >= \(dayStart) AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+           let size = (attrs[.size] as? NSNumber)?.intValue {
+            s.databaseBytes = size
+        }
+        s.lastError = queueError
+        let list = loadProfilesOnQueue(limit: 50)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.stats != s { self.stats = s }
+            if self.profiles != list { self.profiles = list }
+        }
+    }
+
+    private func loadProfilesOnQueue(limit: Int) -> [ObservationProfile] {
+        let sql = "SELECT id, profile_key, label, sig_type, first_ts, last_ts, observations, adverts, sessions, best_rssi, conf_level FROM profiles ORDER BY last_ts DESC LIMIT ?;"
+        guard let stmt = prepare(sql) else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, Int64(limit))
+        var out: [ObservationProfile] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(ObservationProfile(
+                id: colText(stmt, 0),
+                key: colText(stmt, 1),
+                label: colText(stmt, 2),
+                type: colText(stmt, 3),
+                kind: .ble,
+                firstSeen: Date(timeIntervalSince1970: colDouble(stmt, 4)),
+                lastSeen: Date(timeIntervalSince1970: colDouble(stmt, 5)),
+                observationCount: colInt(stmt, 6),
+                advertCount: colInt(stmt, 7),
+                sessionCount: colInt(stmt, 8),
+                bestRssi: colOptInt(stmt, 9),
+                bestLevel: ConfidenceLevel.from(colText(stmt, 10))
+            ))
+        }
+        return out
+    }
+
+    private func recentOnQueue(limit: Int) -> [ObservationRecord] {
+        let sql = "SELECT id, kind, source, origin, first_ts, last_ts, count, best_rssi, last_rssi, lat, lon, acc, device_key, session_key, name, category, sig_type, sig_title, sig_vendor, sig_grade, conf_level, match_score, match_factors, quality, quality_notes, status, fingerprint, raw_ref, note, metric FROM observations ORDER BY last_ts DESC LIMIT ?;"
+        guard let stmt = prepare(sql) else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, Int64(limit))
+        var out: [ObservationRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let type = colText(stmt, 16)
+            let level = ConfidenceLevel.from(colText(stmt, 20))
+            let cls: Classification?
+            if type.isEmpty || level == .unknown {
+                cls = nil
+            } else {
+                cls = Classification(
+                    type: type,
+                    title: colText(stmt, 17),
+                    vendor: colText(stmt, 18),
+                    grade: colText(stmt, 19),
+                    level: level,
+                    score: colInt(stmt, 21),
+                    factors: splitLines(colText(stmt, 22)),
+                    signatureVersion: AppInfo.signatureVersion
+                )
+            }
+            out.append(ObservationRecord(
+                id: colText(stmt, 0),
+                kind: ObservationKind.from(colText(stmt, 1)),
+                source: ObservationSource.from(colText(stmt, 2)),
+                origin: ObservationOrigin.from(colText(stmt, 3)),
+                firstSeen: Date(timeIntervalSince1970: colDouble(stmt, 4)),
+                lastSeen: Date(timeIntervalSince1970: colDouble(stmt, 5)),
+                count: colInt(stmt, 6),
+                bestRssi: colOptInt(stmt, 7),
+                lastRssi: colOptInt(stmt, 8),
+                lat: colOptDouble(stmt, 9),
+                lon: colOptDouble(stmt, 10),
+                acc: colOptDouble(stmt, 11),
+                deviceKey: colText(stmt, 12),
+                sessionKey: colText(stmt, 13),
+                name: colText(stmt, 14),
+                category: colText(stmt, 15),
+                classification: cls,
+                quality: ObservationQuality(label: colText(stmt, 23), notes: splitLines(colText(stmt, 24))),
+                status: colText(stmt, 25),
+                fingerprint: colText(stmt, 26),
+                rawRef: colText(stmt, 27),
+                note: colText(stmt, 28),
+                metric: colOptDouble(stmt, 29)
+            ))
+        }
+        return out
+    }
+
+    private func splitLines(_ text: String) -> [String] {
+        text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    private func buildSummary(bounds: PeriodBounds) -> AnalysisStats {
+        var s = AnalysisStats(periodStart: bounds.start, periodEnd: bounds.end)
+        let a = bounds.start.timeIntervalSince1970
+        let b = bounds.end.timeIntervalSince1970
+        let keyExpr = "CASE WHEN device_key <> '' THEN 'd' || device_key WHEN fingerprint <> '' THEN 'f' || fingerprint ELSE id END"
+        let range = "last_ts >= \(a) AND last_ts <= \(b)"
+        s.adverts = queryInt("SELECT COALESCE(SUM(count), 0) FROM observations WHERE kind = 'ble' AND \(range);")
+        if let stmt = prepare("SELECT \(keyExpr), MAX(CASE WHEN sig_type <> '' AND conf_level NOT IN ('', 'unknown') THEN sig_type END) FROM observations WHERE kind = 'ble' AND \(range) GROUP BY 1;") {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                s.groupKeys.append(colText(stmt, 0))
+                s.groups += 1
+                let type = colText(stmt, 1)
+                if !type.isEmpty {
+                    s.matchedGroups += 1
+                    s.matchCountsByType[type, default: 0] += 1
+                }
+            }
+        }
+        if let stmt = prepare("SELECT DISTINCT \(keyExpr) FROM observations WHERE kind = 'ble' AND first_ts < \(a);") {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                s.previousKeys.append(colText(stmt, 0))
+            }
+        }
+        s.wifiHosts = queryInt("SELECT COUNT(DISTINCT device_key) FROM observations WHERE kind = 'wifi_host' AND \(range);")
+        s.flaggedHosts = queryInt("SELECT COUNT(DISTINCT device_key) FROM observations WHERE kind = 'wifi_host' AND \(range) AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
+        s.sirenEvents = queryInt("SELECT COUNT(*) FROM observations WHERE kind = 'siren' AND \(range);")
+        s.sirenSeconds = queryDouble("SELECT COALESCE(SUM(metric), 0) FROM observations WHERE kind = 'siren' AND \(range);")
+        if let stmt = prepare("SELECT name, COUNT(*) FROM observations WHERE kind = 'siren' AND \(range) AND name <> '' GROUP BY name;") {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                s.sirenPatterns[colText(stmt, 0)] = colInt(stmt, 1)
+            }
+        }
+        s.sessions = queryInt("SELECT COUNT(DISTINCT session_key) FROM observations WHERE kind = 'ble' AND \(range) AND session_key <> '' AND session_key NOT LIKE 'legacy:%';")
+        let last = queryDouble("SELECT COALESCE(MAX(last_ts), 0) FROM observations WHERE \(range);")
+        s.lastSeen = last > 0 ? Date(timeIntervalSince1970: last) : nil
+        return s
+    }
+
+    // MARK: - Legacy CSV backfill (runs once)
+
+    private func backfillLegacyIfNeeded() {
+        guard db != nil else { return }
+        if metaValue("backfill_v1") == "done" { return }
+        let fm = FileManager.default
+        let docs = (try? fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false)) ?? fm.temporaryDirectory
+        let logs = docs.appendingPathComponent("SquachWatch-Logs", isDirectory: true)
+        let names = ((try? fm.contentsOfDirectory(atPath: logs.path)) ?? []).sorted()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        guard exec("BEGIN IMMEDIATE;") else { return }
+        var ok = true
+        var imported = 0
+        for name in names {
+            if ok && name.hasPrefix("squachwatch-") && name.hasSuffix(".log") {
+                let url = logs.appendingPathComponent(name)
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
+                for (offset, rawLine) in lines.enumerated() {
+                    let line = String(rawLine)
+                    if line.isEmpty || line.hasPrefix("#") { continue }
+                    let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+                    if fields.count < 7 || fields[0].lowercased() == "when" { continue }
+                    let when = iso.date(from: fields[0]) ?? Date(timeIntervalSince1970: 0)
+                    let type = fields[1].trimmingCharacters(in: .whitespaces)
+                    let rssi = Int(fields[2]) ?? 0
+                    let vendor = fields[5]
+                    let devName = fields[6]
+                    let lat = fields.count > 7 ? Double(fields[7]) : nil
+                    let lon = fields.count > 8 ? Double(fields[8]) : nil
+                    let accRaw = fields.count > 9 ? fields[9] : ""
+                    let acc: Double? = (accRaw.isEmpty || accRaw == "FAKE") ? nil : Double(accRaw)
+                    var factors: [String] = []
+                    if !vendor.isEmpty { factors.append("Vendor label \(vendor)") }
+                    if !devName.isEmpty { factors.append("Local name \"\(devName)\"") }
+                    factors.append("Row \(offset + 1) of \(name)")
+                    let cls = type.isEmpty ? nil : ClassificationScorer.legacy(type: type, vendor: vendor, factors: factors)
+                    let hasFix = lat != nil && lon != nil && !(lat == 0 && lon == 0)
+                    let rec = ObservationRecord(
+                        id: "legacy:ble:\(name):\(offset + 1)",
+                        kind: .ble,
+                        source: .bluetooth,
+                        origin: .production,
+                        firstSeen: when,
+                        lastSeen: when,
+                        count: 1,
+                        bestRssi: rssi,
+                        lastRssi: rssi,
+                        lat: lat,
+                        lon: lon,
+                        acc: acc,
+                        deviceKey: "",
+                        sessionKey: "legacy:" + name,
+                        name: devName,
+                        category: type,
+                        classification: cls,
+                        quality: QualityAssessor.assess(rssi: rssi, acc: acc, count: 1, hasLocation: hasFix),
+                        fingerprint: Fingerprint.ble(type: type, mfgId: "", services: "", name: devName),
+                        rawRef: "\(name):\(offset + 1)",
+                        note: "Imported from a firmware detection log"
+                    )
+                    if upsert(rec) { imported += 1 } else { ok = false; break }
+                }
+            } else if ok && name.hasPrefix("siren-") && name.hasSuffix(".log") {
+                let url = logs.appendingPathComponent(name)
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
+                for (offset, rawLine) in lines.enumerated() {
+                    let line = String(rawLine)
+                    if line.isEmpty || line.hasPrefix("start_utc") { continue }
+                    let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+                    if fields.count < 6 { continue }
+                    let start = iso.date(from: fields[0]) ?? Date(timeIntervalSince1970: 0)
+                    let end = iso.date(from: fields[1]) ?? start
+                    let duration = Double(fields[2]) ?? 0
+                    let pattern = fields[3]
+                    let peak = fields[4]
+                    let proximity = fields[5]
+                    let lat = fields.count > 6 ? Double(fields[6]) : nil
+                    let lon = fields.count > 7 ? Double(fields[7]) : nil
+                    let acc = fields.count > 8 ? Double(fields[8]) : nil
+                    let hasFix = lat != nil && lon != nil
+                    let rec = ObservationRecord(
+                        id: "legacy:siren:\(name):\(offset + 1)",
+                        kind: .siren,
+                        source: .audio,
+                        origin: .production,
+                        firstSeen: start,
+                        lastSeen: end,
+                        count: 1,
+                        lat: lat,
+                        lon: lon,
+                        acc: acc,
+                        name: pattern,
+                        category: proximity,
+                        quality: QualityAssessor.assess(rssi: nil, acc: acc, count: 1, hasLocation: hasFix),
+                        fingerprint: "",
+                        rawRef: "\(name):\(offset + 1)",
+                        note: "\(String(format: "%.1f", duration)) s · peak \(peak) dBFS",
+                        metric: duration
+                    )
+                    if upsert(rec) { imported += 1 } else { ok = false; break }
+                }
+            }
+        }
+        if ok, exec("COMMIT;") {
+            setMeta("backfill_v1", "done")
+            setMeta("backfill_rows", "\(imported)")
+            rebuildProfilesOnQueue()
+        } else {
+            exec("ROLLBACK;")
+        }
+    }
+}

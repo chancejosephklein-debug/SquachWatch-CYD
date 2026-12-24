@@ -11,7 +11,10 @@ struct LogTab: View {
     @ObservedObject private var area: AreaSightingsStore
     @ObservedObject private var siren: SirenLogStore
     @ObservedObject private var wifi: WifiLanScanner
+    @ObservedObject private var store: ObservationStore
     @State private var logFilter: String? = nil
+    @State private var logQuery = ""
+    @FocusState private var logSearchFocused: Bool
     @State private var logMode: LogMode = .detections
     @State private var pickedLog: LogPick? = nil
     @State private var pickedSession: ScanSession? = nil
@@ -20,6 +23,7 @@ struct LogTab: View {
         _area = ObservedObject(wrappedValue: model.area)
         _siren = ObservedObject(wrappedValue: model.sirenLog)
         _wifi = ObservedObject(wrappedValue: model.wifiLan)
+        _store = ObservedObject(wrappedValue: model.store)
     }
 
     var body: some View {
@@ -43,7 +47,7 @@ struct LogTab: View {
             } else if logMode == .scans {
                 scansTab
             } else {
-                DriveReportView(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi)
+                DriveReportView(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi, store: store)
             }
         }
         .refreshable {
@@ -155,10 +159,11 @@ struct LogTab: View {
                     .padding(.horizontal, 4)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            logSearchBar
             logFilterBar
             Panel {
                 if filteredLog.isEmpty {
-                    Text("No rows of this type in this log.")
+                    Text(logQuery.isEmpty ? "No rows of this type in this log." : "No detections match this search and filter.")
                         .font(.footnote)
                         .foregroundColor(Theme.textSecondary)
                         .padding(Metrics.rowPadding)
@@ -249,8 +254,53 @@ struct LogTab: View {
     }
 
     private var filteredLog: [DetectionEntry] {
-        guard let filter = logFilter else { return log.entries }
-        return log.entries.filter { $0.type == filter }
+        var rows = log.entries
+        if let filter = logFilter { rows = rows.filter { $0.type == filter } }
+        let query = logQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        if !query.isEmpty {
+            rows = rows.filter { entry in
+                entry.type.lowercased().contains(query)
+                    || entry.vendor.lowercased().contains(query)
+                    || entry.name.lowercased().contains(query)
+                    || entry.mac.lowercased().contains(query)
+                    || entry.raw.lowercased().contains(query)
+            }
+        }
+        return rows
+    }
+
+    // Search field above the type chips: filters the day's detections by
+    // type, vendor, name, address or raw row text.
+    private var logSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(Theme.textTertiary)
+            TextField("Search detections", text: $logQuery)
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($logSearchFocused)
+                .onSubmit { logSearchFocused = false }
+            if !logQuery.isEmpty {
+                Button {
+                    logQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(Theme.textTertiary)
+                }
+                .accessibilityLabel("Clear the detection search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.stroke, lineWidth: 1)
+        )
     }
 
     private var logFilterBar: some View {

@@ -52,6 +52,10 @@ struct BleDevice: Identifiable, Equatable {
     var match: BleMatch?
     // Raw-scan shape hint from the advert ("(iPhone?)", "(Android?)", ...).
     var hint: String
+    // Advert fields kept for the classification explanation and fingerprint.
+    var mfgId: String = ""
+    var mfgName: String = ""
+    var servicesText: String = ""
 
     // Kind, shape hint when there is one, and the private address. A matched
     // device shows its type label on its own line instead, so the hint is
@@ -270,6 +274,10 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // device drops out of `devices` at 45 s, so the tracked-device lost alarm
     // can count 50 s from the last advert instead of from the list window.
     private var lastHeard: [String: Date] = [:]
+    // Time of the latest advertisement (main thread only).
+    private(set) var lastAdvertDate: Date?
+    // Number of nearby devices that carry a firmware signature match.
+    var classifiedCount: Int { devices.filter { $0.match != nil }.count }
 
     // Main thread only.
     func lastHeardTime(id: String) -> Date? { lastHeard[id] }
@@ -553,6 +561,13 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         // matched does not take the label away.
         if let match = info.match { device.match = match }
         if device.match == nil { device.hint = info.hint }
+        if !info.mfgId.isEmpty {
+            device.mfgId = info.mfgId
+            device.mfgName = info.mfgName
+        }
+        if device.servicesText.isEmpty, !detail.services.isEmpty {
+            device.servicesText = detail.services
+        }
         if let match = device.match, let cat = DeviceCategory(typeCode: match.type) {
             device.category = cat
         } else {
@@ -565,6 +580,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
         deviceTable[id] = device
         lastHeard[id] = now
+        lastAdvertDate = now
 
         // A match tells the field callouts what was heard, so the alert
         // screen that follows can be read out loud.

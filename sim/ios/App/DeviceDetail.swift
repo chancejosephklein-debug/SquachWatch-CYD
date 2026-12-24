@@ -7,15 +7,19 @@ import SwiftUI
 struct DeviceDetailView: View {
     let device: BleDevice
     let tracked: Bool
+    let store: ObservationStore?
     let onTrack: () -> Void
     let onClose: () -> Void
     // The firmware's device page for this match, looked up once when the card
     // is built (the sheet rebuilds it as the device updates).
     private let info: DetectionInfoText?
+    // History stored on the phone for this private address.
+    @State private var history: DeviceHistory?
 
-    init(device: BleDevice, tracked: Bool, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(device: BleDevice, tracked: Bool, store: ObservationStore? = nil, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.device = device
         self.tracked = tracked
+        self.store = store
         self.onTrack = onTrack
         self.onClose = onClose
         if let match = device.match {
@@ -65,6 +69,163 @@ struct DeviceDetailView: View {
                 RowDivider()
                 matchRow("What to do", info.tip)
             }
+        }
+    }
+
+    // The same classification the history store saves: firmware grade plus
+    // the advert fields that were really present.
+    private var classification: Classification? {
+        guard let match = device.match else { return nil }
+        let factors = ClassificationScorer.factors(
+            mfgId: device.mfgId,
+            mfgName: device.mfgName,
+            services: device.servicesText,
+            name: device.name,
+            hint: device.hint
+        )
+        return ClassificationScorer.make(
+            type: match.type,
+            title: match.title,
+            vendor: match.vendor,
+            grade: match.conf,
+            factors: factors
+        )
+    }
+
+    // Transparent scoring panel: level, heuristic score, signature catalog
+    // note and the observed advert fields.
+    private var classificationPanel: some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Classification")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(Theme.textSecondary)
+                        .textCase(.uppercase)
+                        .tracking(0.6)
+                    Spacer(minLength: 6)
+                    if let cls = classification {
+                        LevelBadge(level: cls.level)
+                        Text(cls.scoreText)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundColor(.white)
+                    } else {
+                        LevelBadge(level: .unknown)
+                        Text("No signature match")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                }
+                if let cls = classification {
+                    Text("\(cls.type) · \(cls.title.isEmpty ? cls.vendor : cls.title)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Firmware grade \(cls.grade.isEmpty ? "not given" : cls.grade) · signature tables v\(cls.signatureVersion)")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                    if let info = SignatureCatalog.info(for: cls.type) {
+                        Text(info.summary)
+                            .font(.footnote)
+                            .foregroundColor(.white.opacity(0.85))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(info.limitation)
+                            .font(.footnote)
+                            .foregroundColor(Theme.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !cls.factors.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("OBSERVED FIELDS")
+                                .font(.system(size: 10, weight: .bold))
+                                .tracking(0.6)
+                                .foregroundColor(Theme.textTertiary)
+                            ForEach(cls.factors, id: \.self) { factor in
+                                Text("· \(factor)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.white.opacity(0.85))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                } else {
+                    Text("The firmware's signature tables did not match this advert. The kind below comes from the device name and the shape of the advert.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("The match score is a heuristic built from the firmware grade and the fields present. It is not a probability or a verified identity.")
+                    .font(.caption)
+                    .foregroundColor(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Metrics.rowPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // Stored sightings for this private address, plus the count of other
+    // addresses that carried the same advert shape (possibly related only).
+    private var historyPanel: some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("History on this iPhone")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                if let h = history, h.records > 0 {
+                    historyRow("Sessions stored", "\(h.sessions) · \(h.adverts.formatted()) adverts")
+                    if let first = h.firstSeen {
+                        historyRow("First stored", DetectionLogStore.longDate(first))
+                    }
+                    if let best = h.bestRssi {
+                        historyRow("Best signal stored", "\(best) dBm")
+                    }
+                    if h.otherAddresses > 0 {
+                        historyRow("Possibly related", "\(h.otherAddresses) other private address\(h.otherAddresses == 1 ? "" : "es") carried the same advert shape. iOS can rotate addresses, so this is a clue, not proof of one device.")
+                    } else {
+                        historyRow("Possibly related", "No other stored address carries this advert shape yet.")
+                    }
+                } else {
+                    Text("History is still collecting for this private address. Squatcher saves it every 2 seconds while the app is open.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("iOS rotates the private Bluetooth address. A new address can be the same device; the history keeps the two separate and marks the advert-shape link as a clue only.")
+                    .font(.caption)
+                    .foregroundColor(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Metrics.rowPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func historyRow(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Theme.textTertiary)
+            Text(value)
+                .font(.footnote.monospacedDigit())
+                .foregroundColor(.white.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func loadHistory() {
+        guard let store = store else { return }
+        let key = device.id
+        let fp = Fingerprint.ble(
+            type: device.match?.type ?? "",
+            mfgId: device.mfgId,
+            services: device.servicesText,
+            name: device.name
+        )
+        store.history(deviceKey: key, fingerprint: fp) { result in
+            self.history = result
         }
     }
 
@@ -129,6 +290,7 @@ struct DeviceDetailView: View {
                     if let match = device.match {
                         matchPanel(match)
                     }
+                    classificationPanel
 
                     Panel {
                         HStack(alignment: .center, spacing: 12) {
@@ -184,6 +346,8 @@ struct DeviceDetailView: View {
                         .padding(Metrics.rowPadding)
                     }
 
+                    historyPanel
+
                     Button(action: onTrack) {
                         Label(
                             tracked ? "Stop tracking" : "Track this device",
@@ -222,6 +386,7 @@ struct DeviceDetailView: View {
                 }
             }
         }
+        .task(id: device.id) { loadHistory() }
         .preferredColorScheme(.dark)
     }
 }

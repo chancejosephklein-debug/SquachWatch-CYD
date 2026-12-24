@@ -14,6 +14,7 @@ struct RadarTab: View {
     @ObservedObject private var siren: SirenDetector
     @ObservedObject private var sirenLog: SirenLogStore
     @ObservedObject private var monitor: FieldMonitor
+    @ObservedObject private var store: ObservationStore
     private let onOpenTester: () -> Void
 
     @AppStorage(FieldKeys.speech) private var speechOn = true
@@ -23,6 +24,7 @@ struct RadarTab: View {
     @AppStorage(FieldKeys.batteryGuard) private var batteryGuard = true
     @AppStorage(FieldKeys.knownSpot) private var knownSpot = true
     @AppStorage(FieldKeys.trackLost) private var trackLost = true
+    @AppStorage(FieldKeys.sirenSensitivity) private var sensitivityRaw = "normal"
 
     init(model: AppModel, onOpenTester: @escaping () -> Void) {
         _ble = ObservedObject(wrappedValue: model.ble)
@@ -31,8 +33,11 @@ struct RadarTab: View {
         _siren = ObservedObject(wrappedValue: model.siren)
         _sirenLog = ObservedObject(wrappedValue: model.sirenLog)
         _monitor = ObservedObject(wrappedValue: model.monitor)
+        _store = ObservedObject(wrappedValue: model.store)
         self.onOpenTester = onOpenTester
     }
+
+    private var sensitivity: SirenSensitivity { SirenSensitivity.from(sensitivityRaw) }
 
     private var flaggedNearby: [BleDevice] {
         ble.devices.filter { $0.match != nil }
@@ -47,12 +52,16 @@ struct RadarTab: View {
                 .accessibilityLabel("Open the Tester to fake a detection")
             }
             sirenCard
+            sirenEventsCard
             blipCard
             controlsPanel
             checkPanel
             NoteText("Rings show signal strength and loudness, not direction. iPhone gives apps no direction for Bluetooth or sound.")
         }
-        .onAppear { sirenLog.refreshToday() }
+        .onAppear {
+            sirenLog.refreshToday()
+            siren.reloadSensitivity()
+        }
         .onDisappear { siren.stop() }
     }
 
@@ -115,8 +124,86 @@ struct RadarTab: View {
                     .padding(.horizontal, Metrics.rowPadding)
                     .padding(.vertical, 10)
                 }
+                RowDivider()
+                sirenMeasurements
             }
             NoteText("Listens through the iPhone microphone for wailing, yelp and hi-lo siren tones. Reads loudness only (no direction) and can be fooled by music, alarms or voices. Listening runs only while the Radar tab is open; siren events are saved in SquachWatch-Logs.")
+        }
+    }
+
+    // Measured audio evidence behind the current decision: the pattern, the
+    // heuristic confidence, the window length and the tone swing.
+    private var sirenMeasurements: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(siren.detected ? "CLASSIFICATION" : "ANALYSIS")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundColor(Theme.textTertiary)
+                Spacer(minLength: 6)
+                Text("Sensitivity \(siren.sensitivityTitle)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(Theme.textSecondary)
+            }
+            Text(measureText)
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 10)
+    }
+
+    private var measureText: String {
+        if siren.detected, !siren.qualityText.isEmpty {
+            return "\(siren.pattern) · \(siren.qualityText)"
+        }
+        return "A tone in 400–2400 Hz must hold near 1 s and move at least 90 Hz. Confidence is a heuristic score, not a probability. Loudness and tone only: no direction, no distance."
+    }
+
+    // Today's classified siren events, newest first, read from today's siren
+    // log file.
+    private var sirenEventsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(
+                icon: "list.bullet",
+                tint: Theme.coral,
+                title: "Recent siren events",
+                trailing: sirenLog.todayEvents.isEmpty ? nil : "\(sirenLog.todayEvents.count) today"
+            )
+            if sirenLog.todayEvents.isEmpty {
+                EmptyStateCard(
+                    icon: "light.beacon.max.fill",
+                    title: "No siren events today",
+                    text: "A classified siren appears here with its time, pattern, duration and peak level.",
+                    tint: Theme.coral
+                )
+            } else {
+                Panel {
+                    ForEach(Array(sirenLog.todayEvents.prefix(6).enumerated()), id: \.element.id) { item in
+                        if item.offset > 0 { RowDivider() }
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(item.element.pattern) · \(String(format: "%.1f", item.element.duration)) s")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.white)
+                                Text("\(SirenLogStore.clock(item.element.start)) · peak \(Int(item.element.peakDb.rounded())) dBFS · \(item.element.proximity)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(Theme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 6)
+                            Text("CONFIRMED TONE")
+                                .font(.system(size: 9, weight: .heavy))
+                                .tracking(0.3)
+                                .foregroundColor(Theme.coral)
+                        }
+                        .padding(.horizontal, Metrics.rowPadding)
+                        .padding(.vertical, 10)
+                    }
+                }
+                NoteText("Each row is a tone the heuristic classified as a siren. Check the sound yourself before you act on it.")
+            }
         }
     }
 
@@ -184,6 +271,28 @@ struct RadarTab: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(icon: "slider.horizontal.3", tint: Theme.sky, title: "Field controls")
             Panel {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("SIREN SENSITIVITY")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(Theme.textSecondary)
+                        .tracking(0.8)
+                    HStack(spacing: 8) {
+                        ForEach(SirenSensitivity.allCases) { option in
+                            SelectChip(title: option.title, selected: sensitivity == option) {
+                                sensitivityRaw = option.rawValue
+                                siren.reloadSensitivity()
+                            }
+                        }
+                    }
+                    Text(sensitivity.detail)
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+                RowDivider()
                 toggleRow("Spoken alerts", "Read alerts out loud while you drive.", isOn: $speechOn)
                 RowDivider()
                 toggleRow("Surveillance types only", "Call out FLOCK, AXON, ALPR, CAMERA, RING and the other surveillance types; tags and beacons stay quiet.", isOn: $surveillanceOnly)
@@ -272,6 +381,12 @@ struct RadarTab: View {
                 checkRow(color: batteryColor, title: "Battery", value: batteryText)
                 RowDivider()
                 checkRow(color: Theme.sky, title: "Storage", value: monitor.freeStorageText)
+                RowDivider()
+                checkRow(
+                    color: Theme.sky,
+                    title: "App & history",
+                    value: "Squatcher \(AppInfo.short) · \(store.stats.observations) observations · \(store.stats.profiles) profiles"
+                )
                 RowDivider()
                 checkRow(
                     color: InstallInfo.daysLeft() <= 1 ? Theme.coral : (InstallInfo.daysLeft() <= 2 ? Theme.amber : Theme.mint),

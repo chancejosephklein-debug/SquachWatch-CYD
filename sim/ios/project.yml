@@ -47,6 +47,13 @@ targets:
       - path: App/WifiDetail.swift
       - path: App/AreaScan.swift
       - path: App/AdPayload.swift
+      - path: App/ObservationStore.swift
+      - path: App/ReportCenter.swift
+      - path: App/Core/ObservationCore.swift
+      - path: App/Core/SirenAnalyzer.swift
+      - path: App/Core/AnalysisCore.swift
+      - path: App/Core/ReportCore.swift
+      - path: App/Core/SignatureCatalog.swift
       - path: App/Assets.xcassets
       - path: Engine/ios_engine.cpp
       - path: Engine/ios_sd_log.cpp
@@ -167,6 +174,7 @@ targets:
           - "$(SRCROOT)/../../include"
           - "$(SRCROOT)/Engine"
         OTHER_CPLUSPLUSFLAGS: "$(inherited) -include \"$(SRCROOT)/../pc/pc_include.h\" -include \"$(SRCROOT)/../../include/cyd_user_setup.h\" -include \"$(SRCROOT)/Engine/ios_version.h\""
+        OTHER_LDFLAGS: "$(inherited) -lsqlite3"
         GCC_PREPROCESSOR_DEFINITIONS:
           - "$(inherited)"
           - SQUACH_MESH=1

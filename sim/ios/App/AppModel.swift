@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 // The long-lived app objects, created once and handed to the tab views. It
 // publishes nothing itself: each tab watches only the stores it shows, so a
@@ -15,6 +16,12 @@ final class AppModel: ObservableObject {
     let siren: SirenDetector
     let sirenLog: SirenLogStore
     let monitor: FieldMonitor
+    // v19: local SQLite history of observations and profiles.
+    let store: ObservationStore
+
+    private var cancellables = Set<AnyCancellable>()
+    private var captureTimer: Timer?
+    private var sessionKey = "s0"
 
     init() {
         let engine = EngineController()
@@ -36,10 +43,12 @@ final class AppModel: ObservableObject {
             area?.record(device: device, fix: fix)
         }
         // The Wi-Fi scan: every sweep writes its rows into the active scan
-        // session file, next to the Bluetooth rows.
+        // session file, next to the Bluetooth rows, and into the history store.
+        let store = ObservationStore()
         let wifiLan = WifiLanScanner()
-        wifiLan.onDevices = { [weak engine] devices in
+        wifiLan.onDevices = { [weak engine, weak store] devices in
             for device in devices { engine?.noteWifiScan(device) }
+            store?.captureWifi(devices: devices)
         }
         // Field tools: spoken callouts and banners, the siren listener and the
         // monitor that runs the battery guard, tracked-device lost alarm and
@@ -60,6 +69,7 @@ final class AppModel: ObservableObject {
         }
         siren.onEnded = { event in
             sirenLog.record(event)
+            store.recordSiren(event)
         }
         // The old WiGLE lookup is gone: drop the key it stored.
         UserDefaults.standard.removeObject(forKey: "wigleName")
@@ -75,8 +85,36 @@ final class AppModel: ObservableObject {
         self.siren = siren
         self.sirenLog = sirenLog
         self.monitor = FieldMonitor(ble: ble, location: location, area: area, wifi: wifiLan, alert: alert)
+        self.store = store
         // Reads the install date the re-sign countdown uses.
         _ = InstallInfo.daysLeft()
+        startCapture()
+    }
+
+    deinit {
+        captureTimer?.invalidate()
+    }
+
+    // Feeds the history store: the live device list every two seconds, and a
+    // new session key each time Bluetooth scanning starts after a pause.
+    private func startCapture() {
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.store.captureBle(devices: self.ble.devices, fix: self.location.scanFix, sessionKey: self.sessionKey)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        captureTimer = timer
+        ble.$scanning
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] scanning in
+                guard let self = self else { return }
+                if scanning {
+                    self.sessionKey = "s\(Int(Date().timeIntervalSince1970))"
+                }
+            }
+            .store(in: &cancellables)
+        store.start()
     }
 
     // Cold start or return from the app switcher (ContentView.onAppear).
