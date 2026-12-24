@@ -12,7 +12,7 @@ Distribution: free Apple ID + Sideloadly, unsigned IPA built by GitHub Actions.
 | Classification | Confidence levels (strong, partial, weak, unknown) from the firmware grade, a heuristic 0–96 match score (never a probability), and the observed advert fields that took part in the match. Legacy CSV rows import as "partial" with the reason shown. |
 | Correlation | `CorrelationEngine`: same app device address → likely; same advert shape under a new address → possible; different type/manufacturer/service set → unrelated; too little shared data → insufficient. Positions use GPS accuracy; sightings over 2 km apart lose the "possible" label. Every result lists its reasons. The four outcomes and their reasons are covered by the Core tests and the Diagnostics self-test. The device card shows the link to other private addresses from stored rows ("Possibly related" count with the advert-shape explanation); there is no separate correlation screen or manual separation control yet. |
 | Profiles | `ProfileBuilder` groups real field records (BLE and Wi-Fi hosts) with an app device address; the store's `profiles` table is rebuilt from `ProfileBuilder` output, so one implementation serves the app and the tests. Test rows and records without a stable address are kept out of profiles and field counts. |
-| History store | `ObservationStore.swift`: local SQLite (WAL) at `Library/Application Support/SquachWatch/intelligence.sqlite`, schema v1 with `PRAGMA user_version` migrations, batched transactional writes on a utility queue every 2 s, statistics and profiles refreshed every 10 s, one-time import of existing detection and siren CSV logs (CSV files are never edited or deleted). |
+| History store | `ObservationStore.swift`: local SQLite (WAL) at `Library/Application Support/SquachWatch/intelligence.sqlite`, schema v1 with `PRAGMA user_version` migrations, batched transactional writes on a utility queue every 2 s, statistics and profiles refreshed after a batch that changed data (plus a 1-minute heartbeat), one-time import of existing detection and siren CSV logs (CSV files are never edited or deleted). |
 | Siren subsystem | Classification moved to `Core/SirenAnalyzer.swift`: same Wail/Yelp/Hi-lo rules, plus sensitivity (Low/Normal/High), confidence, quality and a measurement summary. Tested with synthetic frames; Tester and CI run the same code. |
 | Watch | Field status dashboard: Bluetooth, Location, Wi-Fi, Logging & alerts, Battery & storage, Free Apple ID build (live state and counts, not green when unavailable). Compact/expanded toggle. |
 | Signals | Sort menu (signal, advert count, last heard, newest, name). Device card adds a classification panel (level badge, score, observed fields, signature catalog entry and its limits) and a stored-history panel (sessions, adverts, first stored, best signal, possibly related addresses). |
@@ -54,7 +54,7 @@ Layers:
 
 `sim/ios/App/Core/` compiles into both the app and the CI test binary:
 
-- `ObservationCore.swift` — `AppInfo`, enums, `Classification`, `ClassificationScorer`, `QualityAssessor`, `ObservationRecord`, `TesterMarker`, `Fingerprint`, `CorrelationEngine`, `ProfileBuilder`.
+- `ObservationCore.swift` — `AppInfo`, enums, `Classification`, `ClassificationScorer`, `QualityAssessor`, `ObservationRecord`, `Fingerprint`, `CorrelationEngine`, `ProfileBuilder`.
 - `SirenAnalyzer.swift` — sensitivity, frames, decision, analyzer, `SirenSelfTest` fixtures.
 - `AnalysisCore.swift` — `PeriodWindow`, `AnalysisStats`, `AnalysisEngine.compare`, `SummaryEngine`.
 - `ReportCore.swift` — `ReportKind`, `ReportDocument` text/JSON renderer and standard limitations.
@@ -74,7 +74,7 @@ Layers:
 - BLE: one row per app device address per scan session (`ble:<device>:<session>`), always `origin = 'production'`. The live devices are captured every 2 s; advert counts are summed per session; signal, position, name, category, classification and quality update in place with `ON CONFLICT` merge rules. The only test rows are the explicit `test:<uuid>` rows written by a Diagnostics demo trigger.
 - Wi-Fi: one row per host per day (`wifi:<ip>:<day>`), updated on each sweep.
 - Siren: one row per event (`siren:<uuid>`), with `metric` = duration in seconds.
-- Batched in `BEGIN IMMEDIATE … COMMIT` every 2 s on one serial utility queue; a failed batch is requeued and the error stays visible in Diagnostics until a later commit succeeds. Statistics and the profile table refresh every 10 s (5 flushes) and immediately after test-row removal or a demo trigger. A BLE row is queued only when at least one new advert arrived since the previous tick, so a paused scan does not rewrite rows. Field statistics and summaries count `origin = 'production'` rows only; `stats.observations` and `stats.testRows` count every row.
+- Batched in `BEGIN IMMEDIATE … COMMIT` every 2 s on one serial utility queue; a failed batch is requeued and the error stays visible in Diagnostics until a later commit succeeds. Statistics and the profile table refresh after any commit that changed data (and once a minute as a heartbeat for the day rollover and file size), and immediately after test-row removal or a demo trigger. A BLE row is queued only when at least one new advert arrived since the previous tick, so a paused scan does not rewrite rows. A device heard again after a 45 s gap returns as a new `BleDevice` with its advert count restarted; a changed first-seen time marks that case and all of its new adverts count again. Field statistics and summaries count `origin = 'production'` rows only; `stats.observations` and `stats.testRows` count every row.
 
 ### Profiles
 
@@ -152,7 +152,11 @@ Fixes made in the review of the overhaul (commits `0b7f285`, `69e3d8d`, `9aad2b1
 - `ObservationStore.captureBle` queues a BLE row only when at least one new
   advert arrived since the last 2 s tick; a paused scan no longer rewrites the
   same rows. Per-device advert counters are kept across scan sessions, so a new
-  session row counts only the adverts heard after the scan restarted.
+  session row counts only the adverts heard after the scan restarted. A device
+  heard again after a 45 s gap returns as a new `BleDevice`; a changed
+  first-seen time per device marks that case so its new adverts count again.
+- Statistics and the profile table are rebuilt only when a commit changed data
+  (`needsRefresh`), with a once-a-minute heartbeat, instead of every 10 s.
 - Test rows are left out of store field counts (`bleGroups`, `matches`,
   `todayAdverts`, `todayGroups`, `todayMatches`) and of every summary/report
   count (`origin = 'production'`). `stats.observations` and `stats.testRows`
@@ -161,9 +165,10 @@ Fixes made in the review of the overhaul (commits `0b7f285`, `69e3d8d`, `9aad2b1
   now gate the alert itself, so an alert that is switched off does not add a
   history row either. The Spoken alerts switch still only gates the voice.
 - `DeviceDetailView` observes the history store directly (non-optional store)
-  and reloads its history when the store publishes new statistics every 10 s;
-  the empty-history text is accurate. Signals and Log no longer observe the
-  store because they only pass it on, so their lists do not redraw every 10 s.
+  and reloads its history when the store publishes new statistics (after new
+  rows are saved); the empty-history text is accurate. Signals and Log no
+  longer observe the store because they only pass it on, so their lists do not
+  redraw on statistics updates.
 - Radar's recent siren rows are labelled CLASSIFIED TONE (heuristic), not
   CONFIRMED TONE. The Tester demo note describes the explicit test row.
 - The Area report is the only report that carries area counts.

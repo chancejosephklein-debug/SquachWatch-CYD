@@ -386,8 +386,8 @@ struct DeviceDetailView: View {
             }
         }
         .task(id: device.id) { loadHistory() }
-        // The store publishes fresh statistics every 10 seconds, so an open
-        // card picks up new stored rows without being reopened.
+        // The store publishes fresh statistics after new rows are saved, so an
+        // open card picks up new stored rows without being reopened.
         .onChange(of: store.stats) { _ in loadHistory() }
         .preferredColorScheme(.dark)
     }

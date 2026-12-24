@@ -57,11 +57,13 @@ final class ObservationStore: ObservableObject {
     private var started = false
     private var queueError = ""
     private var refreshTicks = 0
+    private var needsRefresh = true
 
     // Live capture state. Main thread only.
     private var liveSession = ""
     private var liveTotals: [String: Int] = [:]
     private var lastAdverts: [String: Int] = [:]
+    private var lastFirstSeen: [String: Date] = [:]
 
     private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -165,10 +167,11 @@ final class ObservationStore: ObservableObject {
         source.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.flushOnQueue()
-            // Statistics and profiles scan the whole table, so refresh them
-            // every 10 seconds, not on every 2-second flush.
+            // Statistics and profiles scan the whole table. Refresh them when a
+            // batch changed data, and once a minute as a heartbeat so the day
+            // rollover and the database size still update.
             self.refreshTicks += 1
-            if self.refreshTicks >= 5 {
+            if self.needsRefresh || self.refreshTicks >= 30 {
                 self.refreshTicks = 0
                 self.refreshOnQueue()
             }
@@ -216,8 +219,13 @@ final class ObservationStore: ObservableObject {
         var batch: [ObservationRecord] = []
         for device in devices {
             let prev = lastAdverts[device.id] ?? 0
-            let delta = device.adverts >= prev ? device.adverts - prev : device.adverts
+            // A device heard again after a 45 s gap comes back as a new
+            // BleDevice whose advert count restarts from 1. A new first-seen
+            // time marks that case, so all of its new adverts count again.
+            let sameInstance = lastFirstSeen[device.id] == device.firstSeen
+            let delta = sameInstance ? (device.adverts >= prev ? device.adverts - prev : device.adverts) : device.adverts
             lastAdverts[device.id] = device.adverts
+            lastFirstSeen[device.id] = device.firstSeen
             // Write only when new adverts arrived since the last tick. Without
             // this, a paused scan would rewrite the same row every 2 seconds.
             if delta <= 0 { continue }
@@ -632,6 +640,7 @@ final class ObservationStore: ObservableObject {
             return
         }
         queueError = ""
+        needsRefresh = true
     }
 
     private func requeue(_ batch: [String: ObservationRecord]) {
@@ -797,6 +806,7 @@ final class ObservationStore: ObservableObject {
 
     private func refreshOnQueue() {
         guard db != nil else { return }
+        needsRefresh = false
         rebuildProfilesOnQueue()
         var s = StoreStats()
         s.schemaVersion = queryInt("PRAGMA user_version;")
