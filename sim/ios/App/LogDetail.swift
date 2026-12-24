@@ -82,7 +82,7 @@ struct LogDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Log detail")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -236,18 +236,7 @@ struct LogDetailView: View {
     // Small caps section title with the hairline under it, as one child, so
     // the panels stay well inside SwiftUI's ten-child ViewBuilder limit.
     private func sectionHeader(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RowDivider()
-        }
+        DetailSectionHeader(text)
     }
 
     private func detailRow(_ label: String, _ value: String, mono: Bool = false, note: String? = nil) -> some View {

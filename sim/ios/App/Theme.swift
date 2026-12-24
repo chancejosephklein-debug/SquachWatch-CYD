@@ -1,27 +1,62 @@
 import SwiftUI
 
 // Shared look for the Squatcher app shell: a dark, quiet instrument panel
-// around the bright firmware display. Mint marks live and OK states, amber is
-// for the tester tools, coral is for alerts and problems. Everything else
-// stays neutral so the data reads first.
+// around the bright firmware display. Mint marks live and OK states, sky is
+// for network and data, amber is for the tester tools, coral is for alerts and
+// problems. Everything else stays neutral so the data reads first.
 enum Theme {
-    static let ink = Color(red: 0.035, green: 0.047, blue: 0.05)
-    static let panel = Color(red: 0.078, green: 0.098, blue: 0.102)
-    static let panelRaised = Color(red: 0.11, green: 0.135, blue: 0.14)
-    static let hairline = Color.white.opacity(0.07)
+    static let ink = Color(red: 0.031, green: 0.043, blue: 0.051)
+    static let panel = Color(red: 0.064, green: 0.084, blue: 0.096)
+    static let panelHi = Color(red: 0.094, green: 0.121, blue: 0.138)
+    static let panelRaised = Color(red: 0.11, green: 0.14, blue: 0.158)
+    static let hairline = Color.white.opacity(0.075)
+    static let stroke = Color.white.opacity(0.10)
     static let mint = Color(red: 0.33, green: 0.90, blue: 0.72)
     static let amber = Color(red: 1.0, green: 0.70, blue: 0.36)
     static let coral = Color(red: 1.0, green: 0.42, blue: 0.54)
     static let sky = Color(red: 0.45, green: 0.76, blue: 1.0)
-    static let textSecondary = Color.white.opacity(0.58)
-    static let textTertiary = Color.white.opacity(0.36)
+    static let textSecondary = Color.white.opacity(0.60)
+    static let textTertiary = Color.white.opacity(0.38)
+    // Text and icons drawn on a mint, sky or amber fill.
+    static let onAccent = Color(red: 0.03, green: 0.08, blue: 0.07)
+    static let onWarm = Color(red: 0.10, green: 0.07, blue: 0.02)
 }
 
 enum Metrics {
     static let rowPadding: CGFloat = 14
 }
 
-// Rounded card that groups rows and controls.
+// Backdrop for every screen and sheet: deep ink with two faint coloured
+// glows at the top, so the cards sit on something calmer than flat black.
+struct AppBackground: View {
+    var body: some View {
+        ZStack {
+            Theme.ink
+            LinearGradient(
+                colors: [Color(red: 0.055, green: 0.090, blue: 0.105), Theme.ink],
+                startPoint: .top,
+                endPoint: .center
+            )
+            RadialGradient(
+                colors: [Theme.mint.opacity(0.10), .clear],
+                center: UnitPoint(x: 0.12, y: -0.02),
+                startRadius: 8,
+                endRadius: 420
+            )
+            RadialGradient(
+                colors: [Theme.sky.opacity(0.08), .clear],
+                center: UnitPoint(x: 0.96, y: 0.02),
+                startRadius: 8,
+                endRadius: 380
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+// Rounded card that groups rows and controls: a soft top-to-bottom gradient
+// and a bright top edge instead of a heavy shadow, so long scroll views stay
+// smooth.
 struct Panel<Content: View>: View {
     let content: Content
 
@@ -32,11 +67,24 @@ struct Panel<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(
+                LinearGradient(
+                    colors: [Theme.panelHi, Theme.panel],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Theme.hairline, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.13), Color.white.opacity(0.035)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
             )
     }
 }
@@ -47,6 +95,53 @@ struct RowDivider: View {
             .fill(Theme.hairline)
             .frame(height: 1)
             .padding(.leading, Metrics.rowPadding)
+    }
+}
+
+// Standard scrolling page: one centred column (up to 532 points wide), the
+// shared background, and a keyboard that leaves with your finger.
+struct PageScroll<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                content
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 532)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(AppBackground())
+    }
+}
+
+// Small press feedback for buttons and tappable rows. Rows get a faint white
+// wash; controls shrink a touch.
+struct PressButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.white.opacity(0.055) : Color.clear)
+            .opacity(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
     }
 }
 
@@ -78,9 +173,14 @@ struct DotRow<Accessory: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
+            ZStack {
+                Circle()
+                    .fill(color.opacity(0.20))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -115,7 +215,7 @@ struct StatusChip: View {
         HStack(spacing: 6) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
             Text(text)
                 .font(.footnote.weight(.semibold))
                 .foregroundColor(color)
@@ -125,6 +225,7 @@ struct StatusChip: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(color.opacity(0.12), in: Capsule())
+        .overlay(Capsule().stroke(color.opacity(0.26), lineWidth: 1))
     }
 }
 
@@ -142,10 +243,11 @@ struct SmallButton: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(tint.opacity(0.14), in: Capsule())
+                .overlay(Capsule().stroke(tint.opacity(0.28), lineWidth: 1))
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle(scale: 0.95))
     }
 }
 
@@ -189,10 +291,10 @@ struct PageHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 30, weight: .bold))
-                    .tracking(-0.4)
+                    .font(.system(size: 32, weight: .bold))
+                    .tracking(-0.5)
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -213,5 +315,175 @@ struct PageHeader<Trailing: View>: View {
 extension PageHeader where Trailing == EmptyView {
     init(title: String, subtitle: String? = nil) {
         self.init(title: title, subtitle: subtitle) { EmptyView() }
+    }
+}
+
+// Section title above a panel: a small tinted icon tile, the name, and an
+// optional count on the right.
+struct SectionHeader: View {
+    let icon: String
+    var tint: Color = Theme.mint
+    let title: String
+    var trailing: String? = nil
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(tint)
+                .frame(width: 24, height: 24)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+            Spacer(minLength: 6)
+            if let trailing = trailing {
+                Text(trailing)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundColor(Theme.textTertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+// Capsule choice for a radius, scope or other single pick. Selected chips take
+// the tint fill; the rest stay quiet on the panel colour.
+struct SelectChip: View {
+    let title: String
+    var systemImage: String? = nil
+    let selected: Bool
+    var tint: Color = Theme.mint
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage = systemImage, selected {
+                    Image(systemName: systemImage)
+                        .font(.caption2.weight(.bold))
+                }
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(selected ? Theme.onAccent : .white)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(selected ? tint : Theme.panel, in: Capsule())
+            .overlay(Capsule().stroke(selected ? tint : Theme.stroke, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressButtonStyle(scale: 0.96))
+        .animation(.easeOut(duration: 0.14), value: selected)
+    }
+}
+
+// Capsule filter chip with a count: log types, log files and scan groups.
+struct CountChip: View {
+    let title: String
+    let count: Int
+    let selected: Bool
+    var systemImage: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage = systemImage {
+                    Image(systemName: systemImage)
+                        .font(.caption2.weight(.semibold))
+                }
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .opacity(0.75)
+            }
+            .foregroundColor(selected ? Theme.onAccent : .white)
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
+            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.stroke, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressButtonStyle(scale: 0.96))
+        .animation(.easeOut(duration: 0.14), value: selected)
+    }
+}
+
+// Small grey note under a panel.
+struct NoteText: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundColor(Theme.textTertiary)
+            .lineSpacing(1.5)
+            .padding(.horizontal, 4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// Friendly empty state inside a panel: icon tile, short title and one line
+// that says what will show up here.
+struct EmptyStateCard: View {
+    let icon: String
+    let title: String
+    let text: String
+    var tint: Color = Theme.sky
+
+    var body: some View {
+        Panel {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(tint)
+                    .frame(width: 32, height: 32)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                Text(text)
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Metrics.rowPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+// Section title inside a detail card, with the hairline under it.
+struct DetailSectionHeader: View {
+    let title: String
+
+    init(_ title: String) {
+        self.title = title
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(Theme.mint.opacity(0.9))
+                .textCase(.uppercase)
+                .tracking(0.8)
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.top, 13)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            RowDivider()
+        }
     }
 }

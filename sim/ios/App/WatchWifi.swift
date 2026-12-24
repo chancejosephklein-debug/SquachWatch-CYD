@@ -13,34 +13,34 @@ struct WatchWifiCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Wi-Fi scan · this network")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 4)
+            SectionHeader(
+                icon: "wifi",
+                tint: Theme.sky,
+                title: "Wi-Fi scan · this network",
+                trailing: wifi.devices.isEmpty ? nil : "\(wifi.devices.count)"
+            )
             Panel {
                 statusRow
                 if !wifi.devices.isEmpty {
                     RowDivider()
                     summaryRow
-                    ForEach(glanceDevices) { device in
-                        RowDivider()
-                        Button {
-                            picked = WifiPick(device: device)
-                        } label: {
-                            WifiDeviceRow(device: device, compact: true)
-                                .contentShape(Rectangle())
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(glanceDevices.enumerated()), id: \.element.id) { item in
+                            RowDivider()
+                            Button {
+                                picked = WifiPick(device: item.element)
+                            } label: {
+                                WifiDeviceRow(device: item.element, compact: true)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(RowButtonStyle())
+                            .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
+                            .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(device.name), \(device.subtitle). Show all details")
-                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                     }
                 }
             }
-            Text("Scans the Wi-Fi network this iPhone is joined to, with every Squatcher scan: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring Wi-Fi networks.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
+            NoteText("Scans the Wi-Fi network this iPhone is joined to, with every Squatcher scan: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring Wi-Fi networks.")
         }
         .sheet(item: $picked) { pick in
             // Look the device up again on every redraw so an open card stays
@@ -48,6 +48,7 @@ struct WatchWifiCard: View {
             WifiDeviceDetailView(device: wifi.devices.first(where: { $0.ip == pick.id }) ?? pick.device) {
                 picked = nil
             }
+            .presentationDragIndicator(.visible)
         }
     }
 

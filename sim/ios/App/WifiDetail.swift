@@ -43,7 +43,7 @@ struct WifiDeviceDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Wi-Fi device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -166,18 +166,7 @@ struct WifiDeviceDetailView: View {
     }
 
     private func sectionHeader(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RowDivider()
-        }
+        DetailSectionHeader(text)
     }
 }
 
@@ -216,7 +205,7 @@ struct ScanWifiDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Wi-Fi device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -349,18 +338,7 @@ struct ScanWifiDetailView: View {
     }
 
     private func sectionHeader(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RowDivider()
-        }
+        DetailSectionHeader(text)
     }
 }
 

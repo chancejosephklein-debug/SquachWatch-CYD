@@ -82,7 +82,7 @@ struct ScanCategoryBadge: View {
     var body: some View {
         Text(category.isEmpty ? "OTHER" : category.uppercased())
             .font(.caption2.weight(.heavy).monospaced())
-            .foregroundColor(matched ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white.opacity(0.85))
+            .foregroundColor(matched ? Theme.onAccent : .white.opacity(0.85))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(matched ? Theme.mint : Theme.panelRaised, in: Capsule())
@@ -205,14 +205,11 @@ struct ScanSessionView: View {
                     statsPanel
                     devicesSection
                     wifiSection
-                    Text("Every Bluetooth device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device or a Wi-Fi device for all its details. Wi-Fi devices found on the joined network are listed under Wi-Fi devices. The scan file is saved in SquachWatch-Logs/Scans.")
-                        .font(.footnote)
-                        .foregroundColor(Theme.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NoteText("Every Bluetooth device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device or a Wi-Fi device for all its details. Wi-Fi devices found on the joined network are listed under Wi-Fi devices. The scan file is saved in SquachWatch-Logs/Scans.")
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Scan session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -236,6 +233,7 @@ struct ScanSessionView: View {
             ) {
                 pickedDevice = nil
             }
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $pickedWifi) { pick in
             ScanWifiDetailView(
@@ -244,6 +242,7 @@ struct ScanSessionView: View {
             ) {
                 pickedWifi = nil
             }
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -254,7 +253,7 @@ struct ScanSessionView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(session.live ? "SCANNING NOW" : "BLE SCAN")
                     .font(.caption.weight(.heavy))
-                    .foregroundColor(session.live ? Color(red: 0.04, green: 0.09, blue: 0.08) : Theme.mint)
+                    .foregroundColor(session.live ? Theme.onAccent : Theme.mint)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(session.live ? Theme.mint : Theme.mint.opacity(0.14), in: Capsule())
@@ -318,10 +317,12 @@ struct ScanSessionView: View {
     @ViewBuilder
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Bluetooth devices in this scan")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 4)
+            SectionHeader(
+                icon: "dot.radiowaves.left.and.right",
+                tint: Theme.sky,
+                title: "Bluetooth devices in this scan",
+                trailing: "\(session.devices.count)"
+            )
             if session.devices.isEmpty {
                 Panel {
                     Text(session.live ? "No adverts in this scan yet." : "No adverts in this scan.")
@@ -333,7 +334,7 @@ struct ScanSessionView: View {
             } else {
                 scanFilterBar
                 Panel {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(visibleGroups.enumerated()), id: \.offset) { item in
                             if item.offset > 0 { RowDivider() }
                             groupHeader(item.element)
@@ -345,7 +346,7 @@ struct ScanSessionView: View {
                                     ScanDeviceRow(device: device)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(RowButtonStyle())
                                 .accessibilityLabel("\(device.category), \(device.displayName). Show all details")
                             }
                         }
@@ -366,12 +367,14 @@ struct ScanSessionView: View {
     private var wifiSection: some View {
         if !session.wifi.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Wi-Fi devices on the joined network")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 4)
+                SectionHeader(
+                    icon: "wifi",
+                    tint: Theme.sky,
+                    title: "Wi-Fi devices on the joined network",
+                    trailing: "\(session.wifi.count)"
+                )
                 Panel {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(session.wifi.enumerated()), id: \.offset) { item in
                             if item.offset > 0 { RowDivider() }
                             Button {
@@ -380,7 +383,7 @@ struct ScanSessionView: View {
                                 wifiRow(item.element)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(RowButtonStyle())
                             .accessibilityLabel("\(item.element.summaryLine). Show all details")
                             .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                         }
@@ -470,23 +473,9 @@ struct ScanSessionView: View {
     }
 
     private func scanChip(title: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title)
-                    .font(.caption.weight(.bold))
-                Text("\(count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .opacity(0.75)
-            }
-            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-            .padding(.horizontal, 11)
-            .frame(height: 32)
-            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
-            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(count) devices")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        CountChip(title: title, count: count, selected: selected, action: action)
+            .accessibilityLabel("\(title), \(count) devices")
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     // MARK: Grouping
@@ -542,18 +531,7 @@ struct ScanSessionView: View {
     // MARK: Pieces
 
     private func sectionHeader(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RowDivider()
-        }
+        DetailSectionHeader(text)
     }
 }
 
@@ -594,7 +572,7 @@ struct ScanDeviceDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Scan device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -857,17 +835,6 @@ struct ScanDeviceDetailView: View {
     }
 
     private func sectionHeader(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RowDivider()
-        }
+        DetailSectionHeader(text)
     }
 }

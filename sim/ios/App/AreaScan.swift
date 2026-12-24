@@ -332,10 +332,12 @@ struct AreaScanSection: View {
         let all = hits
         let shown = Array(all.prefix(AreaScanSection.maxRows))
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Area scan · flagged Bluetooth devices")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 4)
+            SectionHeader(
+                icon: "scope",
+                tint: Theme.mint,
+                title: "Area scan · flagged Bluetooth devices",
+                trailing: area.sightings.isEmpty ? nil : "\(area.sightings.count) saved"
+            )
             radiusBar
             scopeBar
             listPanel(all: all, shown: shown)
@@ -347,6 +349,7 @@ struct AreaScanSection: View {
             AreaSightingDetailView(sighting: pick.sighting, here: here) {
                 picked = nil
             }
+            .presentationDragIndicator(.visible)
         }
         .confirmationDialog("Clear all saved area sightings?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear \(area.sightings.count) \(area.sightings.count == 1 ? "sighting" : "sightings")", role: .destructive) {
@@ -371,7 +374,7 @@ struct AreaScanSection: View {
                         row(item.element)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowButtonStyle())
                     .accessibilityLabel("\(item.element.sighting.type), \(item.element.sighting.displayName), \(whereLine(item.element)). Show all details")
                     .accessibilityHint("Shows where it was heard, its position and why it was flagged.")
                 }
@@ -381,9 +384,14 @@ struct AreaScanSection: View {
 
     private func statusRow(all: [Hit]) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            Circle()
-                .fill(scanningColor(all))
-                .frame(width: 8, height: 8)
+            ZStack {
+                Circle()
+                    .fill(scanningColor(all).opacity(0.20))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(scanningColor(all))
+                    .frame(width: 8, height: 8)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(statusTitle(all))
                     .font(.subheadline.weight(.semibold))
@@ -421,21 +429,20 @@ struct AreaScanSection: View {
                 Label("Clear saved area list", systemImage: "trash")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(Theme.coral)
-                    .padding(.horizontal, 4)
-                    .frame(height: 30)
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Theme.coral.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().stroke(Theme.coral.opacity(0.28), lineWidth: 1))
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressButtonStyle(scale: 0.96))
+            .padding(.horizontal, 2)
             .accessibilityLabel("Clear the saved area list")
         }
     }
 
     private var footnote: some View {
-        Text("Bluetooth reaches tens of metres, not a kilometre, so no scan can sweep a 1 km circle from where you stand. This list keeps every flagged device Squatcher hears (FLOCK, SKIMMER, AXON, META and the other firmware matches), with the phone's position at that moment, inside the radius you pick from where you are now. As you drive and scan, new catches join the list. Surveillance leaves out speakers, tags and beacons; All matches shows those too. Keep Squatcher open in front while you drive: iPhone stops Bluetooth scans in the background.")
-            .font(.footnote)
-            .foregroundColor(Theme.textTertiary)
-            .padding(.horizontal, 4)
-            .fixedSize(horizontal: false, vertical: true)
+        NoteText("Bluetooth reaches tens of metres, not a kilometre, so no scan can sweep a 1 km circle from where you stand. This list keeps every flagged device Squatcher hears (FLOCK, SKIMMER, AXON, META and the other firmware matches), with the phone's position at that moment, inside the radius you pick from where you are now. As you drive and scan, new catches join the list. Surveillance leaves out speakers, tags and beacons; All matches shows those too. Keep Squatcher open in front while you drive: iPhone stops Bluetooth scans in the background.")
     }
 
     private func statusTitle(_ all: [Hit]) -> String {
@@ -457,27 +464,16 @@ struct AreaScanSection: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(AreaRadius.allCases) { option in
-                    let selected = option == radius
-                    Button {
+                    SelectChip(
+                        title: option.title,
+                        systemImage: "scope",
+                        selected: option == radius,
+                        tint: Theme.mint
+                    ) {
                         radiusRaw = option.rawValue
-                    } label: {
-                        HStack(spacing: 4) {
-                            if selected {
-                                Image(systemName: "scope")
-                                    .font(.caption2.weight(.bold))
-                            }
-                            Text(option.title)
-                                .font(.caption.weight(.bold))
-                        }
-                        .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-                        .padding(.horizontal, 11)
-                        .frame(height: 32)
-                        .background(selected ? Theme.mint : Theme.panel, in: Capsule())
-                        .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel(option == .all ? "Any distance" : "Radius \(option.title)")
-                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                    .accessibilityAddTraits(option == radius ? [.isSelected] : [])
                 }
             }
             .padding(.horizontal, 2)
@@ -492,21 +488,11 @@ struct AreaScanSection: View {
                 .foregroundColor(Theme.textTertiary)
                 .padding(.leading, 4)
             ForEach(AreaScope.allCases) { option in
-                let selected = option == scope
-                Button {
+                SelectChip(title: option.title, selected: option == scope, tint: Theme.sky) {
                     scopeAll = (option == .all)
-                } label: {
-                    Text(option.title)
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-                        .padding(.horizontal, 11)
-                        .frame(height: 30)
-                        .background(selected ? Theme.sky : Theme.panel, in: Capsule())
-                        .overlay(Capsule().stroke(selected ? Theme.sky : Theme.hairline, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(option.accessibilityTitle)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
+                .accessibilityAddTraits(option == scope ? [.isSelected] : [])
             }
             Spacer(minLength: 0)
         }
@@ -600,7 +586,7 @@ struct AreaSightingDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Area sighting")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -782,17 +768,6 @@ struct AreaSightingDetailView: View {
     }
 
     private func sectionHeader(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(text)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RowDivider()
-        }
+        DetailSectionHeader(text)
     }
 }

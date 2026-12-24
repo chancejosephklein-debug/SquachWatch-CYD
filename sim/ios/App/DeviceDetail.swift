@@ -34,7 +34,7 @@ struct DeviceDetailView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(match.type)
                         .font(.footnote.weight(.heavy))
-                        .foregroundColor(Color(red: 0.04, green: 0.09, blue: 0.08))
+                        .foregroundColor(Theme.onAccent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Theme.mint, in: Capsule())
@@ -184,7 +184,7 @@ struct DeviceDetailView: View {
                             systemImage: tracked ? "bell.slash.fill" : "bell.fill"
                         )
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(tracked ? Theme.amber : Color(red: 0.04, green: 0.09, blue: 0.08))
+                        .foregroundColor(tracked ? Theme.amber : Theme.onAccent)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
                         .background(
@@ -192,7 +192,11 @@ struct DeviceDetailView: View {
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressButtonStyle())
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(tracked ? Theme.amber.opacity(0.35) : Color.white.opacity(0.2), lineWidth: 1)
+                    )
                     .accessibilityLabel(tracked ? "Stop tracking this device" : "Track this device")
 
                     Text("Track vibrates the iPhone when this device is heard at -65 dBm or stronger (about arm's length). Tracking keeps running while the app is open, also after you close this card.")
@@ -202,7 +206,7 @@ struct DeviceDetailView: View {
                 }
                 .padding(16)
             }
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -258,7 +262,7 @@ struct DeviceLostView: View {
             }
             .padding(28)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.ink.ignoresSafeArea())
+            .background(AppBackground())
             .navigationTitle("Device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

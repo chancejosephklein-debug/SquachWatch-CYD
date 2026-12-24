@@ -1,0 +1,323 @@
+import SwiftUI
+
+// Log tab: two views of what the firmware and the phone have logged. The
+// Detections view reads the firmware's CSV detection log for the day; the
+// Scans view shows one card per BLE scan session (every advert the phone
+// heard, matched or not). This tab owns its two log readers, so a log change
+// never redraws the other tabs.
+struct LogTab: View {
+    @StateObject private var log = DetectionLogStore()
+    @StateObject private var scanLog = ScanLogStore()
+    @State private var logFilter: String? = nil
+    @State private var logMode: LogMode = .detections
+    @State private var pickedLog: LogPick? = nil
+    @State private var pickedSession: ScanSession? = nil
+
+    var body: some View {
+        PageScroll {
+            PageHeader(title: "Log", subtitle: logMode == .detections ? logSubtitle : scanSubtitle) {
+                if logMode == .detections, let url = log.fileURL {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(Theme.mint)
+                            .frame(width: 40, height: 40)
+                            .background(Theme.panelRaised, in: Circle())
+                            .overlay(Circle().stroke(Theme.stroke, lineWidth: 1))
+                    }
+                    .accessibilityLabel("Share the log file")
+                }
+            }
+            logModeBar
+            if logMode == .detections {
+                detectionsTab
+            } else {
+                scansTab
+            }
+        }
+        .refreshable {
+            log.refresh()
+            scanLog.refresh()
+        }
+        .onChange(of: log.entries) { entries in
+            // The log can switch to a new day's file while a filter is on.
+            if let filter = logFilter, !entries.contains(where: { $0.type == filter }) {
+                logFilter = nil
+            }
+        }
+        .sheet(item: $pickedLog) { pick in
+            LogDetailView(entry: pick.entry, fileName: pick.fileName) {
+                pickedLog = nil
+            }
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $pickedSession) { pick in
+            // Look the session up again on every redraw so a scan that is
+            // still running stays current while its sheet is open.
+            ScanSessionView(session: scanLog.sessions.first(where: { $0.name == pick.name }) ?? pick) {
+                pickedSession = nil
+            }
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: Mode bar
+
+    // One segmented control at the top of the Log tab: the day's detections,
+    // or one card per BLE scan session.
+    private var logModeBar: some View {
+        HStack(spacing: 4) {
+            logModeButton(
+                "Detections",
+                systemImage: "list.bullet",
+                count: log.rowCount,
+                selected: logMode == .detections
+            ) {
+                logMode = .detections
+            }
+            logModeButton(
+                "Scans",
+                systemImage: "dot.radiowaves.left.and.right",
+                count: scanLog.sessions.count,
+                selected: logMode == .scans
+            ) {
+                logMode = .scans
+            }
+        }
+        .padding(4)
+        .background(Theme.panel, in: Capsule())
+        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+        .animation(.easeOut(duration: 0.16), value: logMode)
+    }
+
+    private func logModeButton(_ title: String, systemImage: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.semibold))
+                Text(title)
+                    .font(.caption.weight(.bold))
+                Text("\(count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .opacity(0.75)
+            }
+            .foregroundColor(selected ? Theme.onAccent : .white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(selected ? Theme.mint : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressButtonStyle(scale: 0.98))
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    // MARK: Detections
+
+    @ViewBuilder
+    private var detectionsTab: some View {
+        if log.files.count > 1 {
+            logFileBar
+        }
+        if log.entries.isEmpty {
+            EmptyStateCard(
+                icon: "tray",
+                title: log.files.isEmpty ? "No detections yet" : "This log is empty",
+                text: logEmptyMessage
+            )
+        } else {
+            if !logSummaryLine.isEmpty {
+                Text(logSummaryLine)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundColor(Theme.textSecondary)
+                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            logFilterBar
+            Panel {
+                if filteredLog.isEmpty {
+                    Text("No rows of this type in this log.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .padding(Metrics.rowPadding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(filteredLog.enumerated()), id: \.element.id) { item in
+                            if item.offset > 0 { RowDivider() }
+                            Button {
+                                pickedLog = LogPick(entry: item.element, fileName: log.fileName)
+                            } label: {
+                                LogRow(entry: item.element)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(RowButtonStyle())
+                            .accessibilityLabel("\(item.element.type) at \(item.element.timeText). Show all details")
+                        }
+                    }
+                }
+            }
+            if log.isTrimmed {
+                NoteText("Newest \(DetectionLogStore.maxRows) rows shown.")
+            }
+            NoteText("Tap a row for all details: date, time, address, signal, place, and what the device is.")
+        }
+    }
+
+    // One line above the type chips: how many detections, how many types, the
+    // time span they cover and the strongest signal.
+    private var logSummaryLine: String {
+        let rows = log.entries
+        guard !rows.isEmpty else { return "" }
+        var types = Set<String>()
+        var strongest = -127
+        var times: [Date] = []
+        for row in rows {
+            types.insert(row.type)
+            strongest = max(strongest, row.rssi)
+            if let when = row.when { times.append(when) }
+        }
+        var parts: [String] = []
+        if log.isTrimmed {
+            parts.append("Newest \(rows.count) of \(log.rowCount) detections")
+        } else {
+            parts.append("\(rows.count) \(rows.count == 1 ? "detection" : "detections")")
+        }
+        parts.append("\(types.count) \(types.count == 1 ? "type" : "types")")
+        if let low = times.min(), let high = times.max() {
+            parts.append("\(DetectionLogStore.clockTime(low))–\(DetectionLogStore.clockTime(high))")
+        }
+        parts.append("strongest \(strongest) dBm")
+        return parts.joined(separator: " · ")
+    }
+
+    // Past log files in Documents/SquachWatch-Logs, newest first. Tapping one
+    // opens that day's rows; the newest chip follows the newest file again.
+    private var logFileBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(log.files) { file in
+                    fileChip(file)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .accessibilityLabel("Log files")
+    }
+
+    private func fileChip(_ file: LogFile) -> some View {
+        CountChip(
+            title: file.chipTitle,
+            count: file.rowCount,
+            selected: log.fileName == file.name,
+            systemImage: "doc.text"
+        ) {
+            log.select(file)
+        }
+        .accessibilityLabel("Log file \(file.dayTitle), \(file.rowCount) rows")
+        .accessibilityAddTraits(log.fileName == file.name ? [.isSelected] : [])
+    }
+
+    private var logTypeCounts: [LogTypeCount] {
+        var counts: [String: Int] = [:]
+        for entry in log.entries { counts[entry.type, default: 0] += 1 }
+        return counts
+            .map { LogTypeCount(type: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type < $1.type }
+    }
+
+    private var filteredLog: [DetectionEntry] {
+        guard let filter = logFilter else { return log.entries }
+        return log.entries.filter { $0.type == filter }
+    }
+
+    private var logFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                CountChip(title: "All", count: log.entries.count, selected: logFilter == nil) {
+                    logFilter = nil
+                }
+                ForEach(logTypeCounts) { item in
+                    CountChip(title: item.type, count: item.count, selected: logFilter == item.type) {
+                        logFilter = (logFilter == item.type) ? nil : item.type
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .accessibilityLabel("Filter detections by type")
+    }
+
+    // MARK: Scans
+
+    @ViewBuilder
+    private var scansTab: some View {
+        if scanLog.sessions.isEmpty {
+            EmptyStateCard(
+                icon: "dot.radiowaves.left.and.right",
+                title: "No scans yet",
+                text: "A scan log opens when Bluetooth scanning starts and closes when you pause or leave the app. Every device the scan hears goes into it, matched or not."
+            )
+        } else {
+            Panel {
+                ForEach(Array(scanLog.sessions.enumerated()), id: \.element.id) { item in
+                    if item.offset > 0 { RowDivider() }
+                    Button {
+                        pickedSession = item.element
+                    } label: {
+                        ScanSessionCard(session: item.element)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowButtonStyle())
+                    .accessibilityLabel("Scan \(item.element.titleText), \(item.element.adverts) adverts, \(item.element.devices.count) devices. Show the scan.")
+                }
+            }
+            NoteText("One log per scan, saved in SquachWatch-Logs/Scans. Tap a scan for its devices and what was heard; tap a device for every detail.")
+        }
+    }
+
+    // MARK: Titles
+
+    private var logEmptyMessage: String {
+        if log.files.isEmpty { return "Rows appear here as soon as the watch or the Tester writes a log." }
+        if log.files.count > 1 { return "Pick another log above, or wait for the next detection." }
+        return "Wait for the next detection."
+    }
+
+    private var logSubtitle: String? {
+        guard log.fileURL != nil else { return nil }
+        let count = log.rowCount
+        let noun = count == 1 ? "detection" : "detections"
+        return "\(count) \(noun) · \(log.dayTitle)"
+    }
+
+    private var scanSubtitle: String? {
+        let total = scanLog.sessions.count
+        if total == 0 { return nil }
+        let live = scanLog.sessions.filter { $0.live }.count
+        let noun = total == 1 ? "scan" : "scans"
+        if live > 0 { return "\(total) \(noun) · scanning now" }
+        return "\(total) \(noun) logged"
+    }
+}
+
+// Log tab filter chip data: one type code from the newest log and its count.
+private struct LogTypeCount: Identifiable {
+    let type: String
+    let count: Int
+    var id: String { type }
+}
+
+// One Log tab row opened in the detail card, with the file it came from.
+private struct LogPick: Identifiable {
+    let entry: DetectionEntry
+    let fileName: String
+    var id: String { "\(fileName)|\(entry.id)" }
+}
+
+// The two views of the Log tab: the firmware's detection rows for the day, or
+// the scan session files (every advert the phone heard, matched or not).
+private enum LogMode: Equatable {
+    case detections
+    case scans
+}

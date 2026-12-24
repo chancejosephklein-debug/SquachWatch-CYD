@@ -3,15 +3,15 @@ import UIKit
 
 // Squatcher: a five-tab shell around the SquatchWatch-CYD firmware engine.
 //   Watch   - live firmware display, full screen and an instrument readout
-//   Log     - detections from the firmware CSV log, newest first
+//   Log     - detections from the firmware CSV log, newest first, and scan logs
 //   Look    - the character, his outfit and the holiday overlay
 //   Tester  - demo triggers that fake detections without a nearby device
 //   Signals - the area list of flagged BLE devices inside a radius around the
 //             phone, nearby BLE devices by category, location, the local
 //             network, and the live Wi-Fi scan of the joined network
-// The engine, BLE scanner, location manager, local network manager, Wi-Fi
-// scanner, area list and log reader live here, above the tabs, so they keep
-// running while the user moves between tabs.
+// The stores live in AppModel above the tabs, so they keep running while the
+// user moves between tabs. Each tab is its own view and watches only the
+// stores it shows, so a busy scanner redraws its own tab, not all five.
 enum AppTab: Hashable {
     case watch
     case log
@@ -20,150 +20,45 @@ enum AppTab: Hashable {
     case signals
 }
 
-private struct CatalogGroup: Identifiable {
-    let type: String
-    let items: [DemoProfile]
-    var id: String { type }
-}
-
-// Log tab filter chip data: one type code from the newest log and its count.
-private struct LogTypeCount: Identifiable {
-    let type: String
-    let count: Int
-    var id: String { type }
-}
-
-// The device whose detail card is open (by private ID, so the card keeps
-// reading live updates from BleManager while it is open).
-private struct DevicePick: Identifiable {
-    let id: String
-}
-
-// One Log tab row opened in the detail card, with the file it came from.
-private struct LogPick: Identifiable {
-    let entry: DetectionEntry
-    let fileName: String
-    var id: String { "\(fileName)|\(entry.id)" }
-}
-
-// The two views of the Log tab: the firmware's detection rows for the day, or
-// the scan session files (every advert the phone heard, matched or not).
-private enum LogMode {
-    case detections
-    case scans
-}
-
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var engine: EngineController
-    @StateObject private var ble: BleManager
-    @StateObject private var location: LocationManager
-    @StateObject private var localNet: LocalNetworkManager
-    @StateObject private var wifiLan: WifiLanScanner
-    @StateObject private var area: AreaSightingsStore
-    @StateObject private var log: DetectionLogStore
-    @StateObject private var scanLog: ScanLogStore
-    // Demo profiles in catalog order, one group per detection type, for the
-    // Tester submenus.
-    private let catalogGroups: [CatalogGroup]
-
-    @AppStorage("demoProfile") private var selectedProfile: Int = -1
-    @AppStorage("demoRssi") private var rssiText: String = "-50"
-    // Look tab picks. 0 is YETI and 22 is TUXEDO: the app opens on a yeti in
-    // a tuxedo until the player picks something else.
-    @AppStorage("lookChar") private var lookChar: Int = 0
-    @AppStorage("lookOutfit") private var lookOutfit: Int = 22
-    @AppStorage("lookSeasonal") private var lookSeasonal: Bool = true
+    // AppModel publishes nothing; it only keeps the stores alive and wired.
+    @StateObject private var model = AppModel()
     @State private var selectedTab: AppTab = .watch
-    @State private var bleCategory: DeviceCategory? = nil
     @State private var isFullScreen = false
-    @State private var logFilter: String? = nil
-    @State private var logMode: LogMode = .detections
-    @State private var pickedLog: LogPick? = nil
-    @State private var pickedSession: ScanSession? = nil
-    @State private var selectedDevice: DevicePick? = nil
-    @State private var pickedWifi: WifiPick? = nil
-    @FocusState private var rssiFocused: Bool
-
-    init() {
-        let engine = EngineController()
-        let ble = BleManager()
-        ble.onAdvertisement = { addr, rssi, advType, payload in
-            engine.feedBle(addr: addr, rssi: rssi, advType: advType, payload: payload)
-        }
-        let location = LocationManager()
-        location.onLocation = { lat, lon, acc, epoch in
-            engine.setLocation(lat: lat, lon: lon, accuracy: acc, epoch: epoch)
-        }
-        // Every advert noted in the scan session log carries the phone's
-        // position when there is a fix.
-        ble.fixProvider = { location.scanFix }
-        // The area list: every flagged Bluetooth device heard with a position
-        // fix is saved, so the Signals tab can show them inside a radius.
-        let area = AreaSightingsStore()
-        ble.onFlagged = { [weak area] device, fix in
-            area?.record(device: device, fix: fix)
-        }
-        // The Wi-Fi scan: every sweep writes its rows into the active scan
-        // session file, next to the Bluetooth rows.
-        let wifiLan = WifiLanScanner()
-        wifiLan.onDevices = { [weak engine] devices in
-            for device in devices { engine?.noteWifiScan(device) }
-        }
-        // The old WiGLE lookup is gone: drop the key it stored.
-        UserDefaults.standard.removeObject(forKey: "wigleName")
-        UserDefaults.standard.removeObject(forKey: "wigleToken")
-        _engine = StateObject(wrappedValue: engine)
-        _ble = StateObject(wrappedValue: ble)
-        _location = StateObject(wrappedValue: location)
-        _localNet = StateObject(wrappedValue: LocalNetworkManager())
-        _wifiLan = StateObject(wrappedValue: wifiLan)
-        _area = StateObject(wrappedValue: area)
-        _log = StateObject(wrappedValue: DetectionLogStore())
-        _scanLog = StateObject(wrappedValue: ScanLogStore())
-        var order: [String] = []
-        var byType: [String: [DemoProfile]] = [:]
-        for profile in engine.catalog {
-            if byType[profile.type] == nil {
-                order.append(profile.type)
-                byType[profile.type] = []
-            }
-            byType[profile.type]?.append(profile)
-        }
-        catalogGroups = order.map { CatalogGroup(type: $0, items: byType[$0] ?? []) }
-    }
 
     var body: some View {
         GeometryReader { safe in
             ZStack {
-                Theme.ink.ignoresSafeArea()
+                AppBackground()
                 if isFullScreen {
                     fullScreen(insets: safe.safeAreaInsets)
                 } else {
                     TabView(selection: $selectedTab) {
-                        watchPage(safe: safe)
-                            .tabItem { Label("Watch", systemImage: "binoculars.fill") }
-                            .tag(AppTab.watch)
-                        logPage
+                        WatchTab(model: model, screen: safe.size) {
+                            setFullScreen(true)
+                        }
+                        .tabItem { Label("Watch", systemImage: "binoculars.fill") }
+                        .tag(AppTab.watch)
+                        LogTab()
                             .tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
                             .tag(AppTab.log)
-                        lookPage(safe: safe)
+                        LookTab(engine: model.engine, screen: safe.size)
                             .tabItem { Label("Look", systemImage: "pawprint.fill") }
                             .tag(AppTab.look)
-                        testerPage
-                            .tabItem { Label("Tester", systemImage: "bolt.fill") }
-                            .tag(AppTab.tester)
-                        signalsPage
+                        TesterTab(engine: model.engine) {
+                            selectedTab = .watch
+                        }
+                        .tabItem { Label("Tester", systemImage: "bolt.fill") }
+                        .tag(AppTab.tester)
+                        SignalsTab(model: model)
                             .tabItem { Label("Signals", systemImage: "antenna.radiowaves.left.and.right") }
                             .tag(AppTab.signals)
                     }
                     .tint(Theme.mint)
                     .overlay(alignment: .top) {
-                        if showAlertBanner {
-                            alertBanner
-                        }
+                        AlertBannerOverlay(engine: model.engine, selectedTab: $selectedTab)
                     }
-                    .animation(.easeOut(duration: 0.18), value: showAlertBanner)
                 }
             }
         }
@@ -172,1242 +67,25 @@ struct ContentView: View {
         .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            ensureSelectedProfile()
             let active = scenePhase == .active
-            ble.handleScenePhase(active: active, background: scenePhase == .background)
-            if active { location.start() } else if scenePhase == .background { location.stop() }
-            syncWifiScan()
+            model.start(active: active, background: scenePhase == .background)
             // CoreBluetooth can power on a moment after the first layout; look
             // again once this update has finished.
-            DispatchQueue.main.async { syncWifiScan() }
+            DispatchQueue.main.async { model.syncWifiScan() }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            ble.handleScenePhase(active: false, background: true)
-            location.stop()
+            model.stop()
         }
         .onChange(of: scenePhase) { phase in
-            // Only the background stops the radios; the short inactive state
-            // (Control Center, a system alert, the app switcher) keeps both
-            // scanning and location running, so a catch there still has
-            // coordinates.
-            ble.handleScenePhase(active: phase == .active, background: phase == .background)
-            if phase == .background {
-                location.stop()
-                area.saveNow()
-            } else if phase == .active {
-                location.start()
-            }
-            // Use the phase this callback carries: the scenePhase property can
-            // still hold the old value here, and on a cold start the Bluetooth
-            // scan begins in the same update as the change to active.
-            syncWifiScan(appActive: phase == .active)
-            DispatchQueue.main.async { syncWifiScan() }
+            model.scenePhaseChanged(phase)
+            DispatchQueue.main.async { model.syncWifiScan() }
         }
         // The Wi-Fi scan runs with the Bluetooth scan: a sweep when it starts,
         // then one every 2 minutes while it runs and the app is in front.
-        .onChange(of: ble.scanning) { _ in
-            syncWifiScan()
+        .onReceive(model.ble.$scanning) { _ in
+            model.syncWifiScan()
         }
-        .onChange(of: selectedTab) { _ in
-            rssiFocused = false
-        }
-        .sheet(item: $selectedDevice) { pick in
-            deviceDetail(for: pick)
-        }
-        .sheet(item: $pickedWifi) { pick in
-            // Look the device up again on every redraw so an open card stays
-            // current while sweeps run; fall back to the row that was tapped.
-            WifiDeviceDetailView(device: wifiLan.devices.first(where: { $0.ip == pick.id }) ?? pick.device) {
-                pickedWifi = nil
-            }
-        }
-    }
-
-    // MARK: Pages
-
-    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                content()
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 28)
-            .frame(maxWidth: 532)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Theme.ink.ignoresSafeArea())
-    }
-
-    private func watchPage(safe: GeometryProxy) -> some View {
-        let width = min(max(1, safe.size.width - 32), 500)
-        let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
-        return page {
-            HStack(alignment: .center, spacing: 10) {
-                Image("EyeMark")
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Theme.hairline, lineWidth: 1)
-                    )
-                    .accessibilityHidden(true)
-                Text("Squatcher")
-                    .font(.system(size: 30, weight: .bold))
-                    .tracking(-0.4)
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 8)
-                StatusChip(text: displayState, color: stateColor)
-                    .accessibilityLabel("Firmware screen: \(displayState)")
-            }
-            .padding(.top, 2)
-            display(width: width, canvasMaxHeight: canvasMaxHeight)
-            Panel {
-                HStack(spacing: 0) {
-                    Readout(value: bleValue, label: "Bluetooth", tint: bleTint)
-                    stripDivider
-                    Readout(value: ble.poweredOn ? ble.adverts.formatted() : "—", label: "Adverts")
-                    stripDivider
-                    Readout(value: location.accuracyText, label: "Location")
-                }
-                .padding(.vertical, 11)
-            }
-            // Wi-Fi scan of the network this iPhone is joined to, on the same
-            // tab as the live Bluetooth display. It runs with every scan.
-            WatchWifiCard(wifi: wifiLan)
-        }
-    }
-
-    private var logPage: some View {
-        page {
-            PageHeader(title: "Log", subtitle: logMode == .detections ? logSubtitle : scanSubtitle) {
-                if logMode == .detections, let url = log.fileURL {
-                    ShareLink(item: url) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(Theme.mint)
-                            .frame(width: 40, height: 40)
-                            .background(Theme.panel, in: Circle())
-                            .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-                    }
-                    .accessibilityLabel("Share the log file")
-                }
-            }
-            logModeBar
-            if logMode == .detections {
-                detectionsTab
-            } else {
-                scansTab
-            }
-        }
-        .refreshable {
-            log.refresh()
-            scanLog.refresh()
-        }
-        .onChange(of: log.entries) { entries in
-            // The log can switch to a new day's file while a filter is on.
-            if let filter = logFilter, !entries.contains(where: { $0.type == filter }) {
-                logFilter = nil
-            }
-        }
-        .sheet(item: $pickedLog) { pick in
-            LogDetailView(entry: pick.entry, fileName: pick.fileName) {
-                pickedLog = nil
-            }
-        }
-        .sheet(item: $pickedSession) { pick in
-            // Look the session up again on every redraw so a scan that is
-            // still running stays current while its sheet is open.
-            ScanSessionView(session: scanLog.sessions.first(where: { $0.name == pick.name }) ?? pick) {
-                pickedSession = nil
-            }
-        }
-    }
-
-    // Two equal buttons at the top of the Log tab: the day's detections, or
-    // one card per BLE scan session (every advert heard, matched or not).
-    private var logModeBar: some View {
-        HStack(spacing: 8) {
-            logModeButton(
-                "Detections",
-                systemImage: "list.bullet",
-                count: log.rowCount,
-                selected: logMode == .detections
-            ) {
-                logMode = .detections
-            }
-            logModeButton(
-                "Scans",
-                systemImage: "dot.radiowaves.left.and.right",
-                count: scanLog.sessions.count,
-                selected: logMode == .scans
-            ) {
-                logMode = .scans
-            }
-        }
-    }
-
-    private func logModeButton(_ title: String, systemImage: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.caption.weight(.semibold))
-                Text(title)
-                    .font(.caption.weight(.bold))
-                Text("\(count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .opacity(0.75)
-            }
-            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 36)
-            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
-            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(count)")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    // MARK: Log tab - detections
-
-    @ViewBuilder
-    private var detectionsTab: some View {
-        if log.files.count > 1 {
-            logFileBar
-        }
-        if log.entries.isEmpty {
-            Panel {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(log.files.isEmpty ? "No detections yet" : "This log is empty")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                    Text(logEmptyMessage)
-                        .font(.footnote)
-                        .foregroundColor(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(Metrics.rowPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            if !logSummaryLine.isEmpty {
-                Text(logSummaryLine)
-                    .font(.footnote.monospacedDigit())
-                    .foregroundColor(Theme.textSecondary)
-                    .padding(.horizontal, 4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            logFilterBar
-            Panel {
-                if filteredLog.isEmpty {
-                    Text("No rows of this type in this log.")
-                        .font(.footnote)
-                        .foregroundColor(Theme.textSecondary)
-                        .padding(Metrics.rowPadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ForEach(Array(filteredLog.enumerated()), id: \.element.id) { item in
-                        if item.offset > 0 { RowDivider() }
-                        Button {
-                            rssiFocused = false
-                            pickedLog = LogPick(entry: item.element, fileName: log.fileName)
-                        } label: {
-                            LogRow(entry: item.element)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(item.element.type) at \(item.element.timeText). Show all details")
-                    }
-                }
-            }
-            if log.isTrimmed {
-                Text("Newest \(DetectionLogStore.maxRows) rows shown.")
-                    .font(.footnote)
-                    .foregroundColor(Theme.textTertiary)
-                    .padding(.horizontal, 4)
-            }
-            Text("Tap a row for all details: date, time, address, signal, place, and what the device is.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // One line above the type chips: how many detections, how many types, the
-    // time span they cover and the strongest signal.
-    private var logSummaryLine: String {
-        let rows = log.entries
-        guard !rows.isEmpty else { return "" }
-        var types = Set<String>()
-        var strongest = -127
-        var times: [Date] = []
-        for row in rows {
-            types.insert(row.type)
-            strongest = max(strongest, row.rssi)
-            if let when = row.when { times.append(when) }
-        }
-        var parts: [String] = []
-        if log.isTrimmed {
-            parts.append("Newest \(rows.count) of \(log.rowCount) detections")
-        } else {
-            parts.append("\(rows.count) \(rows.count == 1 ? "detection" : "detections")")
-        }
-        parts.append("\(types.count) \(types.count == 1 ? "type" : "types")")
-        if let low = times.min(), let high = times.max() {
-            parts.append("\(DetectionLogStore.clockTime(low))–\(DetectionLogStore.clockTime(high))")
-        }
-        parts.append("strongest \(strongest) dBm")
-        return parts.joined(separator: " · ")
-    }
-
-    // MARK: Log tab - scans
-
-    @ViewBuilder
-    private var scansTab: some View {
-        if scanLog.sessions.isEmpty {
-            Panel {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("No scans yet")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                    Text("A scan log opens when Bluetooth scanning starts and closes when you pause or leave the app. Every device the scan hears goes into it, matched or not.")
-                        .font(.footnote)
-                        .foregroundColor(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(Metrics.rowPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            Panel {
-                ForEach(Array(scanLog.sessions.enumerated()), id: \.element.id) { item in
-                    if item.offset > 0 { RowDivider() }
-                    Button {
-                        rssiFocused = false
-                        pickedSession = item.element
-                    } label: {
-                        ScanSessionCard(session: item.element)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Scan \(item.element.titleText), \(item.element.adverts) adverts, \(item.element.devices.count) devices. Show the scan.")
-                }
-            }
-            Text("One log per scan, saved in SquachWatch-Logs/Scans. Tap a scan for its devices and what was heard; tap a device for every detail.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var scanSubtitle: String? {
-        let total = scanLog.sessions.count
-        if total == 0 { return nil }
-        let live = scanLog.sessions.filter { $0.live }.count
-        let noun = total == 1 ? "scan" : "scans"
-        if live > 0 { return "\(total) \(noun) · scanning now" }
-        return "\(total) \(noun) logged"
-    }
-
-    // Past log files in Documents/SquachWatch-Logs, newest first. Tapping one
-    // opens that day's rows; the newest chip follows the newest file again.
-    private var logFileBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(log.files) { file in
-                    fileChip(file)
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .accessibilityLabel("Log files")
-    }
-
-    private func fileChip(_ file: LogFile) -> some View {
-        let selected = log.fileName == file.name
-        return Button {
-            log.select(file)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "doc.text")
-                    .font(.caption2.weight(.semibold))
-                Text(file.chipTitle)
-                    .font(.caption.weight(.bold))
-                    .lineLimit(1)
-                Text("\(file.rowCount)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .opacity(0.75)
-            }
-            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-            .padding(.horizontal, 11)
-            .frame(height: 32)
-            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
-            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Log file \(file.dayTitle), \(file.rowCount) rows")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    private var logTypeCounts: [LogTypeCount] {
-        var counts: [String: Int] = [:]
-        for entry in log.entries { counts[entry.type, default: 0] += 1 }
-        return counts
-            .map { LogTypeCount(type: $0.key, count: $0.value) }
-            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type < $1.type }
-    }
-
-    private var filteredLog: [DetectionEntry] {
-        guard let filter = logFilter else { return log.entries }
-        return log.entries.filter { $0.type == filter }
-    }
-
-    private var logFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterChip(title: "All", count: log.entries.count, selected: logFilter == nil) {
-                    logFilter = nil
-                }
-                ForEach(logTypeCounts) { item in
-                    filterChip(title: item.type, count: item.count, selected: logFilter == item.type) {
-                        logFilter = (logFilter == item.type) ? nil : item.type
-                    }
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .accessibilityLabel("Filter detections by type")
-    }
-
-    private func filterChip(title: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title)
-                    .font(.caption.weight(.bold))
-                Text("\(count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .opacity(0.75)
-            }
-            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-            .padding(.horizontal, 11)
-            .frame(height: 32)
-            .background(selected ? Theme.mint : Theme.panel, in: Capsule())
-            .overlay(Capsule().stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(count) rows")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    private var testerPage: some View {
-        page {
-            PageHeader(title: "Tester")
-            Panel {
-                profileRow
-                RowDivider()
-                rssiRow
-                RowDivider()
-                triggerButton
-            }
-            Text("Writes a log row and vibrates like a real alert.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-        }
-    }
-
-    private var signalsPage: some View {
-        page {
-            PageHeader(title: "Signals")
-            Panel {
-                bleRow
-                RowDivider()
-                locationRow
-            }
-            areaScanSection
-            nearbyBleSection
-            wifiSection
-            Text("Engine 1.56.0 · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .onAppear { localNet.start() }
-        .onDisappear { localNet.stop() }
-    }
-
-    // MARK: Look page
-
-    // The preview is the real firmware CLEAR screen, drawn from the same
-    // buffer the Watch tab shows, so what you pick is exactly what he is.
-    private func lookPage(safe: GeometryProxy) -> some View {
-        let width = min(max(1, safe.size.width - 32), 500)
-        let canvasMaxHeight = max(170, min(340, safe.size.height * 0.40))
-        return page {
-            PageHeader(title: "Look", subtitle: "Pick the animal and what he wears. He keeps it on the watch too.")
-            EngineCanvas(
-                engine: engine,
-                maxWidth: width - 12,
-                maxHeight: canvasMaxHeight - 12,
-                interactive: false
-            )
-            .padding(6)
-            .background(Color.black)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
-            Panel {
-                sectionLabel("Character")
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
-                    ForEach(engine.characters.indices, id: \.self) { index in
-                        chip(title: engine.characters[index], selected: lookChar == index) { lookChar = index }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-                RowDivider()
-                sectionLabel("Outfit")
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
-                    ForEach(engine.outfits.indices, id: \.self) { index in
-                        chip(title: engine.outfits[index], selected: lookOutfit == index) { lookOutfit = index }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-                RowDivider()
-                Toggle(isOn: $lookSeasonal) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Holiday overlay")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                        Text("Santa hat and snow, December 1 to 26")
-                            .font(.footnote)
-                            .foregroundColor(Theme.textSecondary)
-                    }
-                }
-                .tint(Theme.mint)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.vertical, 12)
-            }
-            Text("Outfits are all free on the phone. Slots marked with a hat (wizard, pirate, chef and so on) hide the December hat so they do not fight it.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .onAppear {
-            engine.setCharacter(lookChar)
-            engine.setOutfit(lookOutfit)
-            engine.setSeasonal(lookSeasonal)
-            // The preview is the real CLEAR screen, so bring it up -- but do
-            // not tear down an open alert card just because Look was tapped.
-            let state = engine.stateText
-            if state != "ALERT" && state != "WATCH_ALERT" && state != "BOOT" {
-                engine.showClear()
-            }
-        }
-        .onChange(of: lookChar) { value in engine.setCharacter(value) }
-        .onChange(of: lookOutfit) { value in engine.setOutfit(value) }
-        .onChange(of: lookSeasonal) { value in engine.setSeasonal(value) }
-    }
-
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.footnote.weight(.semibold))
-            .foregroundColor(Theme.textSecondary)
-            .textCase(.uppercase)
-            .tracking(0.6)
-            .padding(.horizontal, Metrics.rowPadding)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func chip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-                .background(selected ? Theme.mint : Theme.panelRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    // MARK: Nearby BLE devices (Signals page)
-
-    private var filteredDevices: [BleDevice] {
-        guard let category = bleCategory else { return ble.devices }
-        return ble.devices.filter { $0.category == category }
-    }
-
-    private var bleCategoryCounts: [DeviceCategory: Int] {
-        var out: [DeviceCategory: Int] = [:]
-        for device in ble.devices { out[device.category, default: 0] += 1 }
-        return out
-    }
-
-    private var nearbyBleSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Nearby Bluetooth devices")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 4)
-            if let trackedId = ble.trackedId {
-                trackedButton(id: trackedId)
-            }
-            if ble.devices.isEmpty {
-                Panel {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(ble.poweredOn ? "Nothing heard yet" : "Bluetooth is not scanning")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                        Text("Names appear here as devices advertise around you. iPhone hides the real Bluetooth address, so each device gets a private ID.")
-                            .font(.footnote)
-                            .foregroundColor(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(Metrics.rowPadding)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                HStack(alignment: .top, spacing: 10) {
-                    categorySidebar
-                    Panel {
-                        if filteredDevices.isEmpty {
-                            Text("None of these in range right now.")
-                                .font(.footnote)
-                                .foregroundColor(Theme.textSecondary)
-                                .padding(Metrics.rowPadding)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            ForEach(filteredDevices) { device in
-                                if device.id != filteredDevices.first?.id { RowDivider() }
-                                deviceRow(device)
-                            }
-                        }
-                    }
-                }
-            }
-            Text("Mint labels (FLOCK, AXON, META, SKIMMER, AIRTAG...) come from the firmware's own device lists, the same labels the Log tab uses; the text beside one is the device page heading. Phones and the other kinds come from the device name and the shape of its advert.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Scanning runs on every tab while Squatcher is open, and the screen stays on. Keep Squatcher in front while you drive: iOS stops Bluetooth scans in the background. Every device heard is saved in the scan log under Log > Scans.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // The tracked device at a glance, above the list: name, live signal and
-    // whether it is strong enough to make the iPhone vibrate. Tap it for the
-    // full device card. It also shows when the device is out of range.
-    private func trackedButton(id: String) -> some View {
-        let live = ble.devices.first(where: { $0.id == id })
-        let liveName = live?.name ?? ""
-        let name = liveName.isEmpty ? ble.trackedName : liveName
-        let title = "Tracking \(name.isEmpty ? "Unnamed device" : name)"
-        let threshold = BleManager.trackPulseRssi
-        let subtitle: String
-        let color: Color
-        if let live = live {
-            subtitle = "\(live.rssi) dBm now · vibrates at \(threshold) dBm or stronger"
-            color = live.rssi >= threshold ? Theme.mint : Theme.amber
-        } else {
-            subtitle = "Not heard in the last 45 seconds · vibrates at \(threshold) dBm or stronger"
-            color = Theme.textTertiary
-        }
-        return Button {
-            selectedDevice = DevicePick(id: id)
-        } label: {
-            Panel {
-                DotRow(color: color, title: title, subtitle: subtitle) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(Theme.textTertiary)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(live == nil ? "Out of range" : "\(live?.rssi ?? 0) dBm")
-        .accessibilityHint("Shows the device card.")
-    }
-
-    // The side bar: All, then every kind that was actually heard, with how
-    // many of each. Tap one to show only that kind; tap it again for All.
-    private var categorySidebar: some View {
-        let counts = bleCategoryCounts
-        return VStack(alignment: .leading, spacing: 6) {
-            sidebarRow(title: "All", count: ble.devices.count, symbol: "square.grid.2x2.fill", selected: bleCategory == nil) {
-                bleCategory = nil
-            }
-            ForEach(DeviceCategory.allCases) { category in
-                let count = counts[category] ?? 0
-                if count > 0 {
-                    sidebarRow(title: category.rawValue, count: count, symbol: category.symbol, selected: bleCategory == category) {
-                        bleCategory = (bleCategory == category) ? nil : category
-                    }
-                }
-            }
-        }
-        .frame(width: 116, alignment: .leading)
-    }
-
-    private func sidebarRow(title: String, count: Int, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.caption2.weight(.semibold))
-                    .frame(width: 15)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Spacer(minLength: 2)
-                Text("\(count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-            }
-            .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
-            .padding(.horizontal, 8)
-            .frame(height: 34)
-            .frame(maxWidth: .infinity)
-            .background(selected ? Theme.mint : Theme.panel, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(selected ? Theme.mint : Theme.hairline, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(count) devices")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    private func deviceRow(_ device: BleDevice) -> some View {
-        Button {
-            selectedDevice = DevicePick(id: device.id)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: device.category.symbol)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(Theme.mint)
-                    .frame(width: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(device.name.isEmpty ? "Unnamed device" : device.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(device.name.isEmpty ? Theme.textSecondary : .white)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if device.firstSeen.timeIntervalSinceNow > -30 {
-                            Text("NEW")
-                                .font(.system(size: 9, weight: .heavy))
-                                .foregroundColor(Color(red: 0.04, green: 0.09, blue: 0.08))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(Theme.mint, in: Capsule())
-                        }
-                        if ble.trackedId == device.id {
-                            Image(systemName: "bell.fill")
-                                .font(.caption2.weight(.bold))
-                                .foregroundColor(Theme.amber)
-                                .accessibilityLabel("Tracked")
-                        }
-                    }
-                    deviceSubtitle(device)
-                }
-                Spacer(minLength: 6)
-                Text("\(device.rssi)")
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(Theme.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(device.name.isEmpty ? "Unnamed device" : device.name), \(device.category.rawValue), \(device.rssi) dBm")
-        .accessibilityHint("Shows signal history and tracking.")
-    }
-
-    // Second line of a nearby-device row. A device the firmware's signature
-    // tables matched gets its type code in a mint capsule (FLOCK, AXON, META,
-    // SKIMMER...) and the device page heading beside it (FLOCK BLE, RAY-BAN
-    // META, HC-05 MODULE...). Everything else shows its kind and, when the
-    // advert gives one, the shape hint ("(iPhone?)", "(audio?)").
-    @ViewBuilder
-    private func deviceSubtitle(_ device: BleDevice) -> some View {
-        if let match = device.match {
-            HStack(spacing: 4) {
-                Text(match.type)
-                    .font(.system(size: 9, weight: .heavy))
-                    .tracking(0.3)
-                    .foregroundColor(Color(red: 0.04, green: 0.09, blue: 0.08))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Theme.mint, in: Capsule())
-                    .fixedSize()
-                Text(matchDetail(match))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.white.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        } else {
-            Text(device.categoryLine)
-                .font(.caption2.monospaced())
-                .foregroundColor(Theme.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-    }
-
-    // The device page heading when it adds to the type code (FLOCK BLE, AXON
-    // BODY CAM, HC-05 MODULE), else the vendor label (Apple, DroneID).
-    private func matchDetail(_ match: BleMatch) -> String {
-        if !match.title.isEmpty && match.title != match.type { return match.title }
-        return match.vendor.isEmpty ? match.type : match.vendor
-    }
-
-    @ViewBuilder
-    private func deviceDetail(for pick: DevicePick) -> some View {
-        if let device = ble.devices.first(where: { $0.id == pick.id }) {
-            DeviceDetailView(
-                device: device,
-                tracked: ble.trackedId == device.id,
-                onTrack: { ble.toggleTrack(device.id, name: device.name) },
-                onClose: { selectedDevice = nil }
-            )
-        } else {
-            DeviceLostView(
-                tracked: ble.trackedId == pick.id,
-                onStopTracking: {
-                    ble.toggleTrack(pick.id, name: ble.trackedName)
-                    selectedDevice = nil
-                },
-                onClose: { selectedDevice = nil }
-            )
-        }
-    }
-
-    // MARK: Area scan (Signals page)
-
-    private var areaScanSection: some View {
-        AreaScanSection(area: area, location: location, scanning: ble.scanning)
-    }
-
-    // MARK: Wi-Fi and local network (Signals page)
-
-    private var wifiSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Wi-Fi & local network")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 4)
-            Panel {
-                DotRow(
-                    color: Theme.sky,
-                    title: "This iPhone's connection",
-                    subtitle: "\(localNet.pathText) · IP \(localNet.ipText)",
-                    digits: true
-                )
-                RowDivider()
-                DotRow(
-                    color: localNet.blocked ? Theme.coral : (localNet.services.isEmpty ? Theme.textTertiary : Theme.mint),
-                    title: "Devices on this network",
-                    subtitle: localNet.statusText
-                )
-                if !localNet.services.isEmpty {
-                    RowDivider()
-                    ForEach(localNet.services) { service in
-                        if service.id != localNet.services.first?.id { RowDivider() }
-                        HStack(spacing: 10) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(Theme.sky)
-                                .frame(width: 20)
-                            Text(service.name)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 6)
-                            Text(service.type)
-                                .font(.caption2.monospaced())
-                                .foregroundColor(Theme.textTertiary)
-                        }
-                        .padding(.horizontal, Metrics.rowPadding)
-                        .padding(.vertical, 10)
-                    }
-                }
-            }
-            Text("The network this iPhone is on, and the devices that answer Bonjour on it. iPhone does not let apps scan the Wi-Fi radio.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
-            wifiScanPanel
-        }
-    }
-
-    // The honest workaround for the iOS Wi-Fi limit: a live scan of the Wi-Fi
-    // network this iPhone is joined to. Not a scan of neighboring networks
-    // (iPhone gives apps no way to do that), and the text says so.
-
-    private var wifiScanFlagged: Int { wifiLan.devices.filter { $0.flagged }.count }
-
-    private var wifiScanDot: Color {
-        if wifiLan.isScanning { return Theme.amber }
-        if !wifiLan.onWifi { return Theme.textTertiary }
-        return wifiScanFlagged > 0 ? Theme.mint : (wifiLan.devices.isEmpty ? Theme.textTertiary : Theme.sky)
-    }
-
-    private var wifiScanPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Wi-Fi scan · this network")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .padding(.horizontal, 4)
-            Panel {
-                DotRow(
-                    color: wifiScanDot,
-                    title: wifiLan.onWifi ? wifiLan.networkText : "Wi-Fi scan",
-                    subtitle: wifiLan.statusText,
-                    digits: true
-                ) {
-                    if wifiLan.isScanning {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(Theme.mint)
-                            .frame(width: 64, height: 32)
-                    } else {
-                        SmallButton(title: "Scan", systemImage: "wifi", tint: Theme.mint) {
-                            rssiFocused = false
-                            wifiLan.scanNow()
-                        }
-                        .accessibilityLabel("Scan the Wi-Fi network this iPhone is joined to")
-                    }
-                }
-                if !wifiLan.devices.isEmpty {
-                    RowDivider()
-                    HStack(alignment: .center, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(wifiLan.devices.count) \(wifiLan.devices.count == 1 ? "device" : "devices") on this network")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.white)
-                            Text(wifiScanFlagged > 0 ? "\(wifiScanFlagged) flagged · runs with every Squatcher scan" : "Nothing flagged · runs with every Squatcher scan")
-                                .font(.caption)
-                                .foregroundColor(wifiScanFlagged > 0 ? Theme.mint : Theme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 6)
-                    }
-                    .padding(.horizontal, Metrics.rowPadding)
-                    .padding(.vertical, 10)
-                    ForEach(wifiLan.devices) { device in
-                        RowDivider()
-                        Button {
-                            pickedWifi = WifiPick(device: device)
-                        } label: {
-                            WifiDeviceRow(device: device)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(device.name), \(device.subtitle). Show all details")
-                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
-                    }
-                }
-            }
-            Text("iPhone does not let apps list neighboring Wi-Fi networks. This scans the Wi-Fi network this iPhone is joined to: the router, the devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan and on the Scan button; devices found while a Squatcher scan is running are saved in that scan's file next to the Bluetooth devices. The firmware's own Wi-Fi rules (FLOCK, AXON, dashcam and camera names, Pineapple, pwned) run on every name a device gives, plus camera, recorder and doorbell brand words (Hikvision, Dahua, Ring, Meta...). Tap a Wi-Fi row for its IP, open services, evidence, first and last seen, and why it was flagged.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4)
-        }
-    }
-
-    // The Wi-Fi scan follows the Bluetooth scan (see WifiLanScanner.sync).
-    private func syncWifiScan(appActive: Bool? = nil) {
-        wifiLan.sync(bleScanning: ble.scanning, appActive: appActive ?? (scenePhase == .active))
-    }
-
-    // MARK: Watch page
-
-    private func display(width: CGFloat, canvasMaxHeight: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            EngineCanvas(
-                engine: engine,
-                maxWidth: width - 12,
-                maxHeight: canvasMaxHeight - 12
-            )
-            .padding(6)
-            .background(Color.black)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
-
-            Button {
-                setFullScreen(true)
-            } label: {
-                Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(Theme.mint)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(Theme.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Shows only the Squatch display. Tap Exit to come back.")
-        }
-    }
-
-    private var stripDivider: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(width: 1, height: 26)
-    }
-
-    private enum BleMode {
-        case scanning
-        case paused
-        case off
-        case unavailable
-    }
-
-    private var bleMode: BleMode {
-        if ble.poweredOn { return ble.scanning ? .scanning : .paused }
-        return ble.needsSettings ? .off : .unavailable
-    }
-
-    private var bleValue: String {
-        switch bleMode {
-        case .scanning: return "Scanning"
-        case .paused: return "Paused"
-        case .off: return "Off"
-        case .unavailable: return "—"
-        }
-    }
-
-    // MARK: Alert banner
-
-    // Only the real alert screens count. The Settings > MY ALERTS list has
-    // "ALERTS" in its name but is not an alert.
-    private var alertOpen: Bool {
-        let state = engine.stateText.uppercased()
-        return state == "ALERT" || state == "WATCH_ALERT"
-    }
-
-    private var showAlertBanner: Bool {
-        alertOpen && selectedTab != .watch
-    }
-
-    private var alertBanner: some View {
-        Button {
-            selectedTab = .watch
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(.bold))
-                Text("Alert open — tap to view")
-                    .font(.footnote.weight(.bold))
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-            }
-            .foregroundColor(Color(red: 0.11, green: 0.05, blue: 0.07))
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .background(Theme.coral, in: Capsule())
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Alert open. Tap to view the display.")
-        .transition(.move(edge: .top).combined(with: .opacity))
-    }
-
-    // MARK: Signal rows
-
-    private var bleTint: Color {
-        switch bleMode {
-        case .scanning: return Theme.mint
-        case .paused: return Theme.amber
-        case .off: return Theme.coral
-        case .unavailable: return Theme.textTertiary
-        }
-    }
-
-    private var bleRow: some View {
-        DotRow(
-            color: bleTint,
-            title: "Bluetooth LE",
-            subtitle: bleSubtitle,
-            digits: ble.poweredOn
-        ) {
-            switch bleMode {
-            case .scanning, .paused:
-                SmallButton(
-                    title: ble.scanning ? "Pause" : "Resume",
-                    systemImage: ble.scanning ? "pause.fill" : "play.fill",
-                    tint: ble.scanning ? Theme.mint : Theme.amber
-                ) {
-                    ble.toggleScan()
-                }
-                .accessibilityLabel(ble.scanning ? "Pause Bluetooth scanning" : "Resume Bluetooth scanning")
-            case .off:
-                settingsButton(label: "Open iPhone settings for Bluetooth")
-            case .unavailable:
-                EmptyView()
-            }
-        }
-    }
-
-    private var bleSubtitle: String {
-        guard ble.poweredOn else { return ble.stateText }
-        let count = ble.adverts.formatted()
-        return ble.scanning ? "Scanning · \(count) adverts" : "Paused · \(count) adverts"
-    }
-
-    private var locationRow: some View {
-        DotRow(
-            color: location.needsSettings ? Theme.coral : (location.fixAvailable ? Theme.mint : Theme.textTertiary),
-            title: "Location",
-            subtitle: location.statusText,
-            digits: location.fixAvailable
-        ) {
-            if location.needsSettings {
-                settingsButton(label: "Open iPhone settings for Location")
-            }
-        }
-    }
-
-    private func settingsButton(label: String) -> some View {
-        SmallButton(title: "Open", systemImage: "gearshape.fill", tint: Theme.sky) {
-            openSettings()
-        }
-        .accessibilityLabel(label)
-    }
-
-    // MARK: Tester rows
-
-    private var profileRow: some View {
-        Menu {
-            ForEach(catalogGroups) { group in
-                Menu("\(group.type) (\(group.items.count))") {
-                    ForEach(group.items) { profile in
-                        Button {
-                            selectedProfile = profile.id
-                        } label: {
-                            if profile.id == selectedProfile {
-                                Label(profile.label, systemImage: "checkmark")
-                            } else {
-                                Text(profile.label)
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Text("Profile")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                Spacer(minLength: 8)
-                Text(selectedProfileTitle)
-                    .font(.footnote)
-                    .foregroundColor(Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(Theme.textTertiary)
-            }
-            .padding(.horizontal, Metrics.rowPadding)
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
-        }
-        .disabled(engine.catalog.isEmpty)
-        .accessibilityLabel("Demo profile: \(selectedProfileTitle)")
-    }
-
-    private var rssiRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Signal strength")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                Text("RSSI in dBm, -100 to 0")
-                    .font(.footnote)
-                    .foregroundColor(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            TextField("-50", text: $rssiText)
-                .keyboardType(.numbersAndPunctuation)
-                .multilineTextAlignment(.center)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundColor(.white)
-                .frame(width: 72, height: 40)
-                .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Theme.hairline, lineWidth: 1)
-                )
-                .focused($rssiFocused)
-                .submitLabel(.done)
-                .onSubmit { triggerDemo() }
-                .accessibilityLabel("RSSI in dBm")
-        }
-        .padding(.horizontal, Metrics.rowPadding)
-        .padding(.vertical, 12)
-    }
-
-    private var triggerButton: some View {
-        Button {
-            triggerDemo()
-        } label: {
-            Label("Trigger Demo Alert", systemImage: "bolt.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(Color(red: 0.10, green: 0.07, blue: 0.02))
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(Theme.amber, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(engine.catalog.isEmpty)
-        .opacity(engine.catalog.isEmpty ? 0.4 : 1)
-        .padding(12)
-        .accessibilityHint("Sends a fake detection and shows the alert on the Watch tab")
     }
 
     // MARK: Full screen
@@ -1419,7 +97,7 @@ struct ContentView: View {
             ZStack {
                 Color.black
                 EngineCanvas(
-                    engine: engine,
+                    engine: model.engine,
                     maxWidth: full.size.width,
                     maxHeight: full.size.height,
                     fullBleed: true
@@ -1441,69 +119,65 @@ struct ContentView: View {
                     .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressButtonStyle(scale: 0.96))
             .accessibilityLabel("Exit full screen")
             .padding(.top, insets.top + 6)
             .padding(.trailing, insets.trailing + 12)
         }
     }
 
-    // MARK: Actions and state
-
-    private var displayState: String {
-        engine.stateText.replacingOccurrences(of: "_", with: " ")
-    }
-
-    private var stateColor: Color {
-        if alertOpen { return Theme.coral }
-        let state = engine.stateText.uppercased()
-        if state == "CLEAR" || state == "HUNT" || state == "SENSING" { return Theme.mint }
-        return Color.white.opacity(0.7)
-    }
-
-    private var logEmptyMessage: String {
-        if log.files.isEmpty { return "Rows appear here as soon as the watch or the Tester writes a log." }
-        if log.files.count > 1 { return "Pick another log above, or wait for the next detection." }
-        return "Wait for the next detection."
-    }
-
-    private var logSubtitle: String? {
-        guard log.fileURL != nil else { return nil }
-        let count = log.rowCount
-        let noun = count == 1 ? "detection" : "detections"
-        return "\(count) \(noun) · \(log.dayTitle)"
-    }
-
-    private var selectedProfileTitle: String {
-        guard let profile = engine.catalog.first(where: { $0.id == selectedProfile }) else {
-            return "Choose a profile"
-        }
-        return "\(profile.type) · \(profile.label)"
-    }
-
-    private func ensureSelectedProfile() {
-        if !engine.catalog.contains(where: { $0.id == selectedProfile }) {
-            let fallback = engine.catalog.first(where: { $0.label == "Apple AirTag" }) ?? engine.catalog.first
-            selectedProfile = fallback?.id ?? 0
-        }
-    }
-
     private func setFullScreen(_ on: Bool) {
-        rssiFocused = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         isFullScreen = on
     }
+}
 
-    private func triggerDemo() {
-        rssiFocused = false
-        let typed = Int(rssiText.trimmingCharacters(in: .whitespaces)) ?? -50
-        let rssi = max(-100, min(0, typed))
-        engine.trigger(profile: selectedProfile, rssi: rssi)
-        selectedTab = .watch
+// The red alert banner above the tabs. It watches the firmware screen itself,
+// so a screen change never redraws the root view or the other tabs.
+private struct AlertBannerOverlay: View {
+    @ObservedObject var engine: EngineController
+    @Binding var selectedTab: AppTab
+
+    // Only the real alert screens count. The Settings > MY ALERTS list has
+    // "ALERTS" in its name but is not an alert.
+    private var alertOpen: Bool {
+        let state = engine.stateText.uppercased()
+        return state == "ALERT" || state == "WATCH_ALERT"
     }
 
-    private func openSettings() {
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(url)
+    private var show: Bool {
+        alertOpen && selectedTab != .watch
+    }
+
+    var body: some View {
+        Group {
+            if show {
+                Button {
+                    selectedTab = .watch
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.footnote.weight(.bold))
+                        Text("Alert open — tap to view")
+                            .font(.footnote.weight(.bold))
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundColor(Color(red: 0.11, green: 0.05, blue: 0.07))
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(Theme.coral, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                }
+                .buttonStyle(PressButtonStyle(scale: 0.98))
+                .accessibilityLabel("Alert open. Tap to view the display.")
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: show)
     }
 }

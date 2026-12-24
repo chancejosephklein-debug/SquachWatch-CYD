@@ -272,11 +272,17 @@ final class WifiLanScanner: ObservableObject {
         }
     }
 
-    static func statusLine(_ list: [WifiLanDevice], when: Date) -> String {
+    // Built once: a sweep ends every couple of minutes, but the list is
+    // rebuilt on each scan and a fresh DateFormatter is slow to make.
+    private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "h:mm a"
-        let clock = formatter.string(from: when)
+        return formatter
+    }()
+
+    static func statusLine(_ list: [WifiLanDevice], when: Date) -> String {
+        let clock = clockFormatter.string(from: when)
         if list.isEmpty { return "No devices answered on this network · scanned \(clock)" }
         let flagged = list.filter { $0.flagged }.count
         let n = "\(list.count) \(list.count == 1 ? "device" : "devices")"
