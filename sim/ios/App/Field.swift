@@ -84,14 +84,16 @@ final class AlertCenter: ObservableObject {
         matchText = "\(label). Signal \(rssi) dBm."
     }
 
-    // The firmware opened an alert screen (ALERT or WATCH_ALERT).
+    // The firmware opened an alert screen (ALERT or WATCH_ALERT). The engine
+    // already vibrates once for this; here it speaks.
     func engineScreen(_ state: String) {
         guard state == "ALERT" || state == "WATCH_ALERT" else { return }
-        notify.notificationOccurred(.warning)
         guard AlertCenter.bool(FieldKeys.speech, default: true) else { return }
         let fresh = Date().timeIntervalSince(matchAt) < 6
-        if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false), fresh,
-           !AreaSighting.surveillanceTypes.contains(matchType) { return }
+        if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false) {
+            // With the filter on, only a fresh surveillance match is called out.
+            guard fresh, AreaSighting.surveillanceTypes.contains(matchType) else { return }
+        }
         if fresh {
             speak("Alert. \(matchText)")
         } else {
@@ -235,15 +237,34 @@ enum SignalTrend {
     }
 }
 
-// Free Apple ID builds stop after 7 days. The bundle folder's creation date
-// is the install date; it changes on each sideload.
+// Free Apple ID builds stop when the signing profile runs out, 7 days after
+// each sideload. The profile embedded by Sideloadly carries that exact date;
+// the bundle folder's creation date and the first launch after install are
+// fallbacks. (On iOS the bundle folder date can read as 1970, so it is only
+// used when it looks like a real date.)
 enum InstallInfo {
     static let freeDays = 7
     private static let fallbackKey = "installBundleDate"
 
+    // The ExpirationDate inside the CMS-wrapped embedded.mobileprovision.
+    static func expiryDate() -> Date? {
+        guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
+              let data = FileManager.default.contents(atPath: path) else { return nil }
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), options: .backwards),
+              end.lowerBound > start.lowerBound else { return nil }
+        let plistData = data.subdata(in: start.lowerBound..<end.upperBound)
+        guard let obj = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),
+              let plist = obj as? [String: Any],
+              let exp = plist["ExpirationDate"] as? Date,
+              exp.timeIntervalSince1970 > 946684800 else { return nil }   // after 2000
+        return exp
+    }
+
     static func installDate() -> Date {
         if let values = try? Bundle.main.bundleURL.resourceValues(forKeys: [.creationDateKey]),
-           let created = values.creationDate {
+           let created = values.creationDate,
+           created.timeIntervalSince1970 > 1577836800 {   // after 2020
             return created
         }
         let defaults = UserDefaults.standard
@@ -255,13 +276,24 @@ enum InstallInfo {
         return now
     }
 
+    static func expired(now: Date = Date()) -> Bool {
+        if let exp = expiryDate() { return exp <= now }
+        return now.timeIntervalSince(installDate()) >= Double(freeDays) * 86400
+    }
+
     static func daysLeft(now: Date = Date()) -> Int {
+        if let exp = expiryDate() {
+            let left = exp.timeIntervalSince(now)
+            if left <= 0 { return 0 }
+            return max(1, min(freeDays, Int(ceil(left / 86400))))
+        }
         let elapsed = now.timeIntervalSince(installDate())
         let left = freeDays - Int(elapsed / 86400)
         return max(0, min(freeDays, left))
     }
 
     static func resignText(now: Date = Date()) -> String {
+        if expired(now: now) { return "Expired — re-sign now" }
         let left = daysLeft(now: now)
         if left <= 0 { return "Re-sign today" }
         if left == 1 { return "Re-sign in 1 day" }
@@ -269,7 +301,7 @@ enum InstallInfo {
     }
 
     static func resignByText() -> String {
-        let date = installDate().addingTimeInterval(Double(freeDays) * 86400)
+        let date = expiryDate() ?? installDate().addingTimeInterval(Double(freeDays) * 86400)
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
