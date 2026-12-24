@@ -126,10 +126,14 @@ struct WifiDeviceRow: View {
                 }
             }
             Spacer(minLength: 4)
-            Text(device.ip)
-                .font(.caption2.monospacedDigit())
-                .foregroundColor(Theme.textTertiary)
-                .padding(.top, 2)
+            // A device with no name of its own already shows its address as
+            // the title; do not print it again on the right.
+            if device.name != device.ip {
+                Text(device.ip)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(Theme.textTertiary)
+                    .padding(.top, 2)
+            }
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 9)

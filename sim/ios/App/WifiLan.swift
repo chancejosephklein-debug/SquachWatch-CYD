@@ -64,6 +64,7 @@ struct WifiLanDevice: Identifiable, Equatable {
 // What the TCP sweep and the banner reads learned about one address.
 struct WifiHostFacts {
     let ip: String
+    var gateway = false          // the address the phone uses as its router
     var ports: Set<UInt16> = []
     var upnp: WifiUpnpInfo? = nil
     var httpTitle = ""
@@ -223,7 +224,9 @@ final class WifiLanScanner: ObservableObject {
             }
         }
 
-        // 4. Classify and publish.
+        // 4. Classify and publish. The router's address is labelled as such
+        // when the device itself gave no better name.
+        if var g = facts[router] { g.gateway = true; facts[router] = g }
         let now = Date()
         var out: [WifiLanDevice] = []
         for (ip, f) in facts {
@@ -577,11 +580,13 @@ final class WifiLanScanner: ObservableObject {
         }
     }
 
-    // The value of one header line (the first one with that name).
+    // The value of one header line (the first one with that name). Lines are
+    // split on "\n" only: splitting on .newlines also splits on the "\r" of
+    // every CRLF pair and leaves an empty line right after the status line.
     static func httpField(_ text: String, _ name: String) -> String {
         var first = true
-        for raw in text.components(separatedBy: .newlines) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty {
                 if first { continue }
                 break
@@ -835,6 +840,8 @@ enum WifiLanClassifier {
         BrandRule(tokens: ["sonos"], type: "LISTENER", kind: "Speaker", label: "Sonos", conf: "HIGH CONF"),
         BrandRule(tokens: ["homepod"], type: "LISTENER", kind: "Speaker", label: "HomePod", conf: "HIGH CONF"),
         BrandRule(tokens: ["alexa", "echo dot", "echo show", "echo studio", "echo pop"], type: "LISTENER", kind: "Speaker", label: "Echo", conf: "HIGH CONF"),
+        // Set-top boxes that give themselves away only in their web login realm.
+        BrandRule(tokens: ["rokudev", "roku"], type: "", kind: "TV", label: "Roku", conf: ""),
         // Generic words: real but weaker, so MED CONF.
         BrandRule(tokens: ["ipcam", "ipcamera", "ip camera", "ip-camera", "network camera", "net surveillance", "netsurveillance", "webcam", "cctv", "video server"], type: "CAMERA", kind: "Camera", label: "Camera", conf: "MED CONF"),
         BrandRule(tokens: ["nvr", "dvr", "xvr"], type: "CAMERA", kind: "Recorder", label: "Camera", conf: "MED CONF"),
@@ -1022,7 +1029,10 @@ enum WifiLanClassifier {
             evidence.append("XMeye / DVR port 34567 open")
         }
         if !type.isEmpty && kind.isEmpty { kind = kindFor(type) }
-        if type.isEmpty && kind.isEmpty { kind = kindFromFacts(f) }
+        if type.isEmpty && kind.isEmpty {
+            kind = kindFromFacts(f)
+            if kind == "Device" && f.gateway { kind = "Router" }
+        }
 
         if f.ports.contains(8008) || f.ports.contains(8009) { evidence.append("Google Cast ports 8008/8009 open") }
         if f.ports.contains(631) { evidence.append("IPP printer port 631 open") }

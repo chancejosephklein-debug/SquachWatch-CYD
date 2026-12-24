@@ -393,10 +393,13 @@ struct ScanSessionView: View {
                 }
             }
             Spacer(minLength: 4)
-            Text(device.address)
-                .font(.caption2.monospacedDigit())
-                .foregroundColor(Theme.textTertiary)
-                .padding(.top, 2)
+            // Without a name the address is already the title of the row.
+            if device.displayName != device.address {
+                Text(device.address)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(Theme.textTertiary)
+                    .padding(.top, 2)
+            }
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 9)

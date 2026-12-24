@@ -167,6 +167,9 @@ struct ContentView: View {
             ble.handleScenePhase(active: active, background: scenePhase == .background)
             if active { location.start() } else if scenePhase == .background { location.stop() }
             syncWifiScan()
+            // CoreBluetooth can power on a moment after the first layout; look
+            // again once this update has finished.
+            DispatchQueue.main.async { syncWifiScan() }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -180,7 +183,11 @@ struct ContentView: View {
             // coordinates.
             ble.handleScenePhase(active: phase == .active, background: phase == .background)
             if phase == .background { location.stop() } else if phase == .active { location.start() }
-            syncWifiScan()
+            // Use the phase this callback carries: the scenePhase property can
+            // still hold the old value here, and on a cold start the Bluetooth
+            // scan begins in the same update as the change to active.
+            syncWifiScan(appActive: phase == .active)
+            DispatchQueue.main.async { syncWifiScan() }
         }
         // The Wi-Fi scan runs with the Bluetooth scan: a sweep when it starts,
         // then one every 2 minutes while it runs and the app is in front.
@@ -1110,8 +1117,8 @@ struct ContentView: View {
     }
 
     // The Wi-Fi scan follows the Bluetooth scan (see WifiLanScanner.sync).
-    private func syncWifiScan() {
-        wifiLan.sync(bleScanning: ble.scanning, appActive: scenePhase == .active)
+    private func syncWifiScan(appActive: Bool? = nil) {
+        wifiLan.sync(bleScanning: ble.scanning, appActive: appActive ?? (scenePhase == .active))
     }
 
     // MARK: Watch page
