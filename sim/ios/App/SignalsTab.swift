@@ -45,7 +45,7 @@ struct SignalsTab: View {
     @ObservedObject private var localNet: LocalNetworkManager
     @ObservedObject private var wifiLan: WifiLanScanner
     @ObservedObject private var area: AreaSightingsStore
-    @ObservedObject private var store: ObservationStore
+    private let store: ObservationStore
     @AppStorage("signalsSort") private var sortRaw = BleSort.signal.rawValue
     @State private var bleCategory: DeviceCategory? = nil
     @State private var bleQuery = ""
@@ -60,7 +60,7 @@ struct SignalsTab: View {
         _localNet = ObservedObject(wrappedValue: model.localNet)
         _wifiLan = ObservedObject(wrappedValue: model.wifiLan)
         _area = ObservedObject(wrappedValue: model.area)
-        _store = ObservedObject(wrappedValue: model.store)
+        self.store = model.store
     }
 
     private var sortMode: BleSort { BleSort(rawValue: sortRaw) ?? .signal }

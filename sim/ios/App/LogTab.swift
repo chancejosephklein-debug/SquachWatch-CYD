@@ -11,7 +11,7 @@ struct LogTab: View {
     @ObservedObject private var area: AreaSightingsStore
     @ObservedObject private var siren: SirenLogStore
     @ObservedObject private var wifi: WifiLanScanner
-    @ObservedObject private var store: ObservationStore
+    private let store: ObservationStore
     @State private var logFilter: String? = nil
     @State private var logQuery = ""
     @FocusState private var logSearchFocused: Bool
@@ -23,7 +23,7 @@ struct LogTab: View {
         _area = ObservedObject(wrappedValue: model.area)
         _siren = ObservedObject(wrappedValue: model.sirenLog)
         _wifi = ObservedObject(wrappedValue: model.wifiLan)
-        _store = ObservedObject(wrappedValue: model.store)
+        self.store = model.store
     }
 
     var body: some View {

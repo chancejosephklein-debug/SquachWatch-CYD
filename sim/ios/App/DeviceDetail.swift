@@ -7,7 +7,7 @@ import SwiftUI
 struct DeviceDetailView: View {
     let device: BleDevice
     let tracked: Bool
-    let store: ObservationStore?
+    @ObservedObject private var store: ObservationStore
     let onTrack: () -> Void
     let onClose: () -> Void
     // The firmware's device page for this match, looked up once when the card
@@ -16,10 +16,10 @@ struct DeviceDetailView: View {
     // History stored on the phone for this private address.
     @State private var history: DeviceHistory?
 
-    init(device: BleDevice, tracked: Bool, store: ObservationStore? = nil, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(device: BleDevice, tracked: Bool, store: ObservationStore, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.device = device
         self.tracked = tracked
-        self.store = store
+        _store = ObservedObject(wrappedValue: store)
         self.onTrack = onTrack
         self.onClose = onClose
         if let match = device.match {
@@ -216,7 +216,6 @@ struct DeviceDetailView: View {
     }
 
     private func loadHistory() {
-        guard let store = store else { return }
         let key = device.id
         let fp = Fingerprint.ble(
             type: device.match?.type ?? "",
@@ -389,7 +388,7 @@ struct DeviceDetailView: View {
         .task(id: device.id) { loadHistory() }
         // The store publishes fresh statistics every 10 seconds, so an open
         // card picks up new stored rows without being reopened.
-        .onChange(of: store?.stats) { _ in loadHistory() }
+        .onChange(of: store.stats) { _ in loadHistory() }
         .preferredColorScheme(.dark)
     }
 }
