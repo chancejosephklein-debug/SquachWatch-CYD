@@ -300,10 +300,11 @@ enum InstallInfo {
     // for these values several times a second while the tab is open.
     private static var expiryLoaded = false
     private static var cachedExpiry: Date?
+    // Short (month + day): the pre-drive check row has room for "Dec 31"
+    // but not for the year.
     private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
         return formatter
     }()
 
