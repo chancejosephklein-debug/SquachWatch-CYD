@@ -34,6 +34,7 @@ struct WifiLanDevice: Identifiable, Equatable {
     var vendor: String
     var conf: String          // HIGH CONF / MED CONF / LOW CONF
     var heading: String       // firmware device page heading ("" when a brand word matched, not the firmware rules)
+    var reason: String        // the rule or port that flagged it ("" when not flagged)
     var model: String
     var services: String      // "UPnP;HTTP:80;RTSP:554"
     var evidence: String
@@ -42,6 +43,13 @@ struct WifiLanDevice: Identifiable, Equatable {
 
     var id: String { ip }
     var flagged: Bool { !type.isEmpty }
+
+    // Why the row is flagged, in one line ("" when not flagged).
+    var whyFlagged: String {
+        if !reason.isEmpty { return reason }
+        if heading.isEmpty { return "" }
+        return "Firmware Wi-Fi rule · device page \(heading)"
+    }
 
     var serviceList: [String] {
         services.isEmpty ? [] : services.split(separator: ";").map(String.init)
@@ -949,6 +957,7 @@ enum WifiLanClassifier {
         var vendor = ""
         var conf = ""
         var heading = ""
+        var reason = ""
         var kind = ""
         var evidence: [String] = []
 
@@ -990,6 +999,8 @@ enum WifiLanClassifier {
                 vendor = rule.vendor
                 conf = rule.conf
                 heading = rule.title
+                reason = "The firmware's Wi-Fi rules matched \"\(candidate)\""
+                    + (rule.title.isEmpty ? "" : " (device page \(rule.title))")
                 break
             }
         }
@@ -1002,7 +1013,7 @@ enum WifiLanClassifier {
                     vendor = rule.label
                     conf = rule.conf
                     kind = rule.kind
-                    break
+                    reason = "Brand word \"\(rule.label)\" matched in what the device said about itself"
                 }
             }
         }
@@ -1013,6 +1024,8 @@ enum WifiLanClassifier {
             conf = "MED CONF"
             kind = "Camera"
             evidence.append("RTSP port open")
+            let rtsp = [UInt16(554), UInt16(8554)].filter { f.ports.contains($0) }.map { String($0) }.joined(separator: " and ")
+            reason = "RTSP port \(rtsp) open"
         }
         if type.isEmpty && f.ports.contains(37777) {
             type = "CAMERA"
@@ -1020,6 +1033,7 @@ enum WifiLanClassifier {
             conf = "MED CONF"
             kind = "Camera"
             evidence.append("Dahua TCP port 37777 open")
+            reason = "Dahua camera port 37777 open"
         }
         if type.isEmpty && f.ports.contains(34567) {
             type = "CAMERA"
@@ -1027,6 +1041,7 @@ enum WifiLanClassifier {
             conf = "MED CONF"
             kind = "Recorder"
             evidence.append("XMeye / DVR port 34567 open")
+            reason = "XMeye / DVR port 34567 open"
         }
         if !type.isEmpty && kind.isEmpty { kind = kindFor(type) }
         if type.isEmpty && kind.isEmpty {
@@ -1046,6 +1061,7 @@ enum WifiLanClassifier {
             vendor: vendor,
             conf: conf,
             heading: heading,
+            reason: reason,
             model: WifiLanScanner.clean(model, limit: 60),
             services: servicesText(f),
             evidence: ev,

@@ -9,6 +9,7 @@ struct WatchWifiCard: View {
 
     private static let glanceCount = 3
     @State private var showAll = false
+    @State private var picked: WifiPick?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -23,7 +24,15 @@ struct WatchWifiCard: View {
                     summaryRow
                     ForEach(glanceDevices) { device in
                         RowDivider()
-                        WifiDeviceRow(device: device, compact: true)
+                        Button {
+                            picked = WifiPick(device: device)
+                        } label: {
+                            WifiDeviceRow(device: device, compact: true)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(device.name), \(device.subtitle). Show all details")
+                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                     }
                 }
             }
@@ -32,6 +41,13 @@ struct WatchWifiCard: View {
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .sheet(item: $picked) { pick in
+            // Look the device up again on every redraw so an open card stays
+            // current while sweeps run; fall back to the row that was tapped.
+            WifiDeviceDetailView(device: wifi.devices.first(where: { $0.ip == pick.id }) ?? pick.device) {
+                picked = nil
+            }
         }
     }
 
@@ -126,14 +142,19 @@ struct WifiDeviceRow: View {
                 }
             }
             Spacer(minLength: 4)
-            // A device with no name of its own already shows its address as
-            // the title; do not print it again on the right.
-            if device.name != device.ip {
-                Text(device.ip)
-                    .font(.caption2.monospacedDigit())
+            VStack(alignment: .trailing, spacing: 5) {
+                // A device with no name of its own already shows its address as
+                // the title; do not print it again on the right.
+                if device.name != device.ip {
+                    Text(device.ip)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(Theme.textTertiary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
                     .foregroundColor(Theme.textTertiary)
-                    .padding(.top, 2)
             }
+            .padding(.top, 2)
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 9)

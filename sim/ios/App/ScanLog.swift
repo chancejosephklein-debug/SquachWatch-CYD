@@ -104,6 +104,23 @@ struct ScanWifiDevice: Identifiable, Equatable {
     var id: String { address }
     var flagged: Bool { !type.isEmpty }
     var displayName: String { name.isEmpty ? address : name }
+
+    // Why the row is flagged, rebuilt from the scan file columns (the live row
+    // carries the exact rule that matched).
+    var whyFlagged: String {
+        guard flagged else { return "" }
+        var parts: [String] = []
+        if !heading.isEmpty {
+            parts.append("The firmware's Wi-Fi rules matched this device (device page \(heading))")
+        } else if !vendor.isEmpty {
+            parts.append("Matched \(vendor) in what the device said about itself")
+        } else {
+            parts.append("Flagged as \(type)")
+        }
+        if !conf.isEmpty { parts.append(conf) }
+        if !evidence.isEmpty { parts.append(evidence) }
+        return parts.joined(separator: " · ")
+    }
     var serviceList: [String] {
         services.isEmpty ? [] : services.split(separator: ";").map(String.init)
     }

@@ -278,6 +278,10 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // metres), or nil when there is no fix. Set by ContentView from
     // LocationManager.
     var fixProvider: (() -> (lat: Double, lon: Double, acc: Double)?)?
+    // Called on the main thread when a matched device (FLOCK, AXON, META,
+    // SKIMMER...) is heard with a position fix, for the area list. At most one
+    // call per device every 2.5 s.
+    var onFlagged: ((BleDevice, (lat: Double, lon: Double, acc: Double)) -> Void)?
 
     private var central: CBCentralManager!
     private var pausedByUser = false
@@ -291,6 +295,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // bytes they came from so the matcher and hex formatting run again only
     // when the advert changes.
     private var advertCache: [String: (payload: [UInt8], info: BleAdvertInfo, detail: BleAdvertDetail)] = [:]
+    // Last time each matched device was passed to onFlagged, so a device that
+    // advertises many times a second notes its area sighting only now and then.
+    private var lastFlaggedNote: [String: Date] = [:]
 
     override init() {
         super.init()
@@ -337,6 +344,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
         deviceTable = live
         advertCache = advertCache.filter { live[$0.key] != nil }
+        lastFlaggedNote = lastFlaggedNote.filter { live[$0.key] != nil }
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
         var byId: [String: BleDevice] = [:]
         for device in sorted { byId[device.id] = device }
@@ -547,6 +555,16 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         // Every advert goes into the open scan session file, matched or not,
         // with the phone's position when there is a fix.
         let fix = fixProvider?()
+
+        // A flagged device with a fix goes into the area list: a new sighting
+        // at this place, or an update of the one already saved here.
+        if device.match != nil, let fix = fix, !(fix.lat == 0 && fix.lon == 0) {
+            let last = lastFlaggedNote[id] ?? .distantPast
+            if now.timeIntervalSince(last) >= 2.5 {
+                lastFlaggedNote[id] = now
+                onFlagged?(device, fix)
+            }
+        }
         payload.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return }
             _ = sqw_ios_scan_note(

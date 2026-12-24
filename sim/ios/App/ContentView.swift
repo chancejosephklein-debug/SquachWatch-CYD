@@ -6,11 +6,12 @@ import UIKit
 //   Log     - detections from the firmware CSV log, newest first
 //   Look    - the character, his outfit and the holiday overlay
 //   Tester  - demo triggers that fake detections without a nearby device
-//   Signals - nearby BLE devices by category, location, the local network, and
-//             nearby Wi-Fi networks from public wardriving databases
-// The engine, BLE scanner, location manager, local network manager and log
-// reader live here, above the tabs, so they keep running while the user moves
-// between tabs.
+//   Signals - the area list of flagged BLE devices inside a radius around the
+//             phone, nearby BLE devices by category, location, the local
+//             network, and the live Wi-Fi scan of the joined network
+// The engine, BLE scanner, location manager, local network manager, Wi-Fi
+// scanner, area list and log reader live here, above the tabs, so they keep
+// running while the user moves between tabs.
 enum AppTab: Hashable {
     case watch
     case log
@@ -59,6 +60,7 @@ struct ContentView: View {
     @StateObject private var location: LocationManager
     @StateObject private var localNet: LocalNetworkManager
     @StateObject private var wifiLan: WifiLanScanner
+    @StateObject private var area: AreaSightingsStore
     @StateObject private var log: DetectionLogStore
     @StateObject private var scanLog: ScanLogStore
     // Demo profiles in catalog order, one group per detection type, for the
@@ -80,6 +82,7 @@ struct ContentView: View {
     @State private var pickedLog: LogPick? = nil
     @State private var pickedSession: ScanSession? = nil
     @State private var selectedDevice: DevicePick? = nil
+    @State private var pickedWifi: WifiPick? = nil
     @FocusState private var rssiFocused: Bool
 
     init() {
@@ -95,6 +98,12 @@ struct ContentView: View {
         // Every advert noted in the scan session log carries the phone's
         // position when there is a fix.
         ble.fixProvider = { location.scanFix }
+        // The area list: every flagged Bluetooth device heard with a position
+        // fix is saved, so the Signals tab can show them inside a radius.
+        let area = AreaSightingsStore()
+        ble.onFlagged = { [weak area] device, fix in
+            area?.record(device: device, fix: fix)
+        }
         // The Wi-Fi scan: every sweep writes its rows into the active scan
         // session file, next to the Bluetooth rows.
         let wifiLan = WifiLanScanner()
@@ -109,6 +118,7 @@ struct ContentView: View {
         _location = StateObject(wrappedValue: location)
         _localNet = StateObject(wrappedValue: LocalNetworkManager())
         _wifiLan = StateObject(wrappedValue: wifiLan)
+        _area = StateObject(wrappedValue: area)
         _log = StateObject(wrappedValue: DetectionLogStore())
         _scanLog = StateObject(wrappedValue: ScanLogStore())
         var order: [String] = []
@@ -182,7 +192,12 @@ struct ContentView: View {
             // scanning and location running, so a catch there still has
             // coordinates.
             ble.handleScenePhase(active: phase == .active, background: phase == .background)
-            if phase == .background { location.stop() } else if phase == .active { location.start() }
+            if phase == .background {
+                location.stop()
+                area.saveNow()
+            } else if phase == .active {
+                location.start()
+            }
             // Use the phase this callback carries: the scenePhase property can
             // still hold the old value here, and on a cold start the Bluetooth
             // scan begins in the same update as the change to active.
@@ -199,6 +214,13 @@ struct ContentView: View {
         }
         .sheet(item: $selectedDevice) { pick in
             deviceDetail(for: pick)
+        }
+        .sheet(item: $pickedWifi) { pick in
+            // Look the device up again on every redraw so an open card stays
+            // current while sweeps run; fall back to the row that was tapped.
+            WifiDeviceDetailView(device: wifiLan.devices.first(where: { $0.ip == pick.id }) ?? pick.device) {
+                pickedWifi = nil
+            }
         }
     }
 
@@ -611,6 +633,7 @@ struct ContentView: View {
                 RowDivider()
                 locationRow
             }
+            areaScanSection
             nearbyBleSection
             wifiSection
             Text("Engine 1.56.0 · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
@@ -994,6 +1017,12 @@ struct ContentView: View {
         }
     }
 
+    // MARK: Area scan (Signals page)
+
+    private var areaScanSection: some View {
+        AreaScanSection(area: area, location: location, scanning: ble.scanning)
+    }
+
     // MARK: Wi-Fi and local network (Signals page)
 
     private var wifiSection: some View {
@@ -1104,11 +1133,19 @@ struct ContentView: View {
                     .padding(.vertical, 10)
                     ForEach(wifiLan.devices) { device in
                         RowDivider()
-                        WifiDeviceRow(device: device)
+                        Button {
+                            pickedWifi = WifiPick(device: device)
+                        } label: {
+                            WifiDeviceRow(device: device)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(device.name), \(device.subtitle). Show all details")
+                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                     }
                 }
             }
-            Text("iPhone does not let apps list neighboring Wi-Fi networks. This scans the Wi-Fi network this iPhone is joined to: the router, the devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan and on the Scan button; devices found while a Squatcher scan is running are saved in that scan's file next to the Bluetooth devices. The firmware's own Wi-Fi rules (FLOCK, AXON, dashcam and camera names, Pineapple, pwned) run on every name a device gives, plus camera, recorder and doorbell brand words (Hikvision, Dahua, Ring, Meta...).")
+            Text("iPhone does not let apps list neighboring Wi-Fi networks. This scans the Wi-Fi network this iPhone is joined to: the router, the devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan and on the Scan button; devices found while a Squatcher scan is running are saved in that scan's file next to the Bluetooth devices. The firmware's own Wi-Fi rules (FLOCK, AXON, dashcam and camera names, Pineapple, pwned) run on every name a device gives, plus camera, recorder and doorbell brand words (Hikvision, Dahua, Ring, Meta...). Tap a Wi-Fi row for its IP, open services, evidence, first and last seen, and why it was flagged.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

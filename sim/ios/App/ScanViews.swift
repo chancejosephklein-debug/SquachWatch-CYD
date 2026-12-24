@@ -174,6 +174,7 @@ struct ScanSessionView: View {
     let onClose: () -> Void
     @State private var categoryFilter: String? = nil
     @State private var pickedDevice: PickedScanDevice?
+    @State private var pickedWifi: PickedScanWifi?
 
     // The open device card is keyed by the device's Bluetooth ID, not by the
     // picked value: a scan that is still running re-sorts and updates its
@@ -181,6 +182,13 @@ struct ScanSessionView: View {
     private struct PickedScanDevice: Identifiable {
         let id: String
         let fallback: ScanDevice
+    }
+
+    // The same for a Wi-Fi row: keyed by its IP address, with the row it was
+    // built from as the fallback if the device left the table.
+    private struct PickedScanWifi: Identifiable {
+        let id: String
+        let fallback: ScanWifiDevice
     }
 
     private struct DeviceGroup: Identifiable {
@@ -197,7 +205,7 @@ struct ScanSessionView: View {
                     statsPanel
                     devicesSection
                     wifiSection
-                    Text("Every Bluetooth device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device for all its details. Wi-Fi devices found on the joined network are listed under Wi-Fi devices. The scan file is saved in SquachWatch-Logs/Scans.")
+                    Text("Every Bluetooth device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device or a Wi-Fi device for all its details. Wi-Fi devices found on the joined network are listed under Wi-Fi devices. The scan file is saved in SquachWatch-Logs/Scans.")
                         .font(.footnote)
                         .foregroundColor(Theme.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -227,6 +235,14 @@ struct ScanSessionView: View {
                 sessionName: session.name
             ) {
                 pickedDevice = nil
+            }
+        }
+        .sheet(item: $pickedWifi) { pick in
+            ScanWifiDetailView(
+                device: session.wifi.first(where: { $0.address == pick.id }) ?? pick.fallback,
+                sessionName: session.name
+            ) {
+                pickedWifi = nil
             }
         }
     }
@@ -358,11 +374,19 @@ struct ScanSessionView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(session.wifi.enumerated()), id: \.offset) { item in
                             if item.offset > 0 { RowDivider() }
-                            wifiRow(item.element)
+                            Button {
+                                pickedWifi = PickedScanWifi(id: item.element.address, fallback: item.element)
+                            } label: {
+                                wifiRow(item.element)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(item.element.summaryLine). Show all details")
+                            .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                         }
                     }
                 }
-                Text("Every device the Wi-Fi scan found on the Wi-Fi network this iPhone was joined to during the scan, matched or not. Flagged rows matched the firmware's Wi-Fi rules or a camera, recorder or doorbell brand word.")
+                Text("Every device the Wi-Fi scan found on the Wi-Fi network this iPhone was joined to during the scan, matched or not. Flagged rows matched the firmware's Wi-Fi rules or a camera, recorder or doorbell brand word. Tap a Wi-Fi row for its IP, open services, evidence, first and last seen, and why it was flagged.")
                     .font(.footnote)
                     .foregroundColor(Theme.textTertiary)
                     .padding(.horizontal, 4)
@@ -393,13 +417,18 @@ struct ScanSessionView: View {
                 }
             }
             Spacer(minLength: 4)
-            // Without a name the address is already the title of the row.
-            if device.displayName != device.address {
-                Text(device.address)
-                    .font(.caption2.monospacedDigit())
+            VStack(alignment: .trailing, spacing: 5) {
+                // Without a name the address is already the title of the row.
+                if device.displayName != device.address {
+                    Text(device.address)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(Theme.textTertiary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
                     .foregroundColor(Theme.textTertiary)
-                    .padding(.top, 2)
             }
+            .padding(.top, 2)
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 9)
