@@ -92,6 +92,27 @@ const char* sqw_ios_detect_info(const char* type, const char* vendor, const char
 // advert gives no clue. Never null.
 const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
 
+// ---- Wi-Fi labels: what the firmware's own Wi-Fi rules call a network ------
+// The iPhone cannot list nearby Wi-Fi networks, so the app's Wi-Fi scan reads
+// the network the phone is joined to: the router, the devices that answer
+// a UPnP search and the hosts with open camera / web / RTSP ports. This runs the
+// firmware's Wi-Fi rules on a network or device name, in the same order as
+// processWiFiQ() in src/detection.cpp: the OUI table on the BSSID first (with
+// that row's own grade), then, if that found nothing, lookupSsid() (the SSID
+// prefix rows: flock-, Flock Camera, AXON-, AB2-..., and the exact name
+// "Flock", plus the shape rules: P2P-Cam, V380, _VANTRUE_ and the dashcam and
+// hidden-camera prefixes). The vendor label is the one from the table that
+// matched (ssidVendorName or the OUI row) and the title is the firmware's
+// device page heading (DetectionInfo::titleFor).
+// ssid is the network or device name (may be ""); bssid is
+// "AA:BB:CC:DD:EE:FF" when known, otherwise "" (iOS gives no BSSID for the
+// joined network, so the app sends "").
+// Returns JSON:
+//   {"type":"FLOCK","title":"FLOCK CAMERA","vendor":"Flock-Cam",
+//    "conf":"HIGH CONF"}
+// All four fields are empty when nothing matched. Never null.
+const char* sqw_ios_classify_wifi(const char* ssid, const char* bssid);
+
 // ---- Scan sessions: every advert the phone hears, in one CSV per scan ------
 // A scan session starts when CoreBluetooth scanning starts (app start, resume
 // from pause, return to the foreground) and ends on pause, background or
@@ -109,10 +130,19 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
 //   sqw_ios_scan_file()            path of the session file while a scan is
 //                                  active; "" when no scan is running or after
 //                                  sqw_ios_scan_end()
+//   sqw_ios_scan_wifi(...)         one device found on the Wi-Fi network the
+//                                  phone is joined to (the app's Wi-Fi scan:
+//                                  router, devices that answer a UPnP search,
+//                                  hosts with open camera / web / RTSP ports);
+//                                  1 noted, 0 if no
+//                                  session is active. A later call for the same
+//                                  address updates the row and keeps its first
+//                                  time.
 //
 // File layout: comment lines "# key,value" (format, app, started,
 // started_local, ended, duration_s, end_reason, updated, adverts, devices,
-// categories, note), one column header line, then one row per device:
+// wifi_devices, categories, note), one column header line, then one row per
+// device:
 //   first_seen,last_seen,seconds,adverts,best_rssi,last_rssi,category,type,
 //   vendor,conf,heading,name,id,hint,kind,connectable,tx,mfg_id,mfg_name,
 //   mfg_data,services,service_data,payloads,payload_count,lat,lon,acc,
@@ -128,6 +158,20 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len);
 // last_lat/last_lon/last_acc at the latest. Empty when there was no fix.
 // type, vendor, conf, heading are the firmware match (empty for an unmatched
 // device); category is the app's group label (FLOCK, AXON, Phones, Audio...).
+//
+// When the Wi-Fi scan found devices in this session, they follow the Bluetooth
+// rows under their own column header line:
+//   wifi_address,wifi_name,wifi_kind,wifi_type,wifi_vendor,wifi_conf,
+//   wifi_heading,wifi_model,wifi_services,wifi_evidence,wifi_first_seen,
+//   wifi_last_seen
+// address is the IPv4 address; name is the device name (UPnP friendly name,
+// web page title, or the address when it gave none); kind is the app's group
+// (Router, Camera, TV, Speaker, Printer, Computer, Smart home, Device); type,
+// vendor, conf and heading are the firmware Wi-Fi match from
+// sqw_ios_classify_wifi (empty when nothing matched); model is the UPnP model;
+// services lists what answered (for example "UPnP;HTTP:80;RTSP:554");
+// evidence is the short reason (for example "HTTP title: Hikvision");
+// first/last seen are UTC times. No such lines when wifi_devices is 0.
 int sqw_ios_scan_begin(long long epoch_sec);
 int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int rssi,
                       const char* category, const char* type, const char* vendor,
@@ -137,6 +181,10 @@ int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int
                       const char* services, const char* service_data,
                       const uint8_t* payload, int payload_len,
                       double lat, double lon, double acc);
+int sqw_ios_scan_wifi(long long epoch_sec, const char* address, const char* name,
+                      const char* kind, const char* type, const char* vendor,
+                      const char* conf, const char* heading, const char* model,
+                      const char* services, const char* evidence);
 int sqw_ios_scan_end(long long epoch_sec, const char* reason);
 const char* sqw_ios_scan_file(void);
 

@@ -58,7 +58,7 @@ struct ContentView: View {
     @StateObject private var ble: BleManager
     @StateObject private var location: LocationManager
     @StateObject private var localNet: LocalNetworkManager
-    @StateObject private var wifiLookup: WifiLookupManager
+    @StateObject private var wifiLan: WifiLanScanner
     @StateObject private var log: DetectionLogStore
     @StateObject private var scanLog: ScanLogStore
     // Demo profiles in catalog order, one group per detection type, for the
@@ -72,10 +72,6 @@ struct ContentView: View {
     @AppStorage("lookChar") private var lookChar: Int = 0
     @AppStorage("lookOutfit") private var lookOutfit: Int = 22
     @AppStorage("lookSeasonal") private var lookSeasonal: Bool = true
-    // Wi-Fi database lookup (Signals tab): the free WiGLE API name and token
-    // stay in this app's settings on the phone.
-    @AppStorage("wigleName") private var wigleName: String = ""
-    @AppStorage("wigleToken") private var wigleToken: String = ""
     @State private var selectedTab: AppTab = .watch
     @State private var bleCategory: DeviceCategory? = nil
     @State private var isFullScreen = false
@@ -84,11 +80,6 @@ struct ContentView: View {
     @State private var pickedLog: LogPick? = nil
     @State private var pickedSession: ScanSession? = nil
     @State private var selectedDevice: DevicePick? = nil
-    // Saved, so the radius picked for the last lookup is still picked after
-    // the app restarts.
-    @AppStorage("wifiRadius") private var wifiRadius: Double = 300
-    @State private var showWifiKey = false
-    @State private var showAllWifi = false
     @FocusState private var rssiFocused: Bool
 
     init() {
@@ -104,11 +95,20 @@ struct ContentView: View {
         // Every advert noted in the scan session log carries the phone's
         // position when there is a fix.
         ble.fixProvider = { location.scanFix }
+        // The Wi-Fi scan: every sweep writes its rows into the active scan
+        // session file, next to the Bluetooth rows.
+        let wifiLan = WifiLanScanner()
+        wifiLan.onDevices = { [weak engine] devices in
+            for device in devices { engine?.noteWifiScan(device) }
+        }
+        // The old WiGLE lookup is gone: drop the key it stored.
+        UserDefaults.standard.removeObject(forKey: "wigleName")
+        UserDefaults.standard.removeObject(forKey: "wigleToken")
         _engine = StateObject(wrappedValue: engine)
         _ble = StateObject(wrappedValue: ble)
         _location = StateObject(wrappedValue: location)
         _localNet = StateObject(wrappedValue: LocalNetworkManager())
-        _wifiLookup = StateObject(wrappedValue: WifiLookupManager())
+        _wifiLan = StateObject(wrappedValue: wifiLan)
         _log = StateObject(wrappedValue: DetectionLogStore())
         _scanLog = StateObject(wrappedValue: ScanLogStore())
         var order: [String] = []
@@ -166,6 +166,7 @@ struct ContentView: View {
             let active = scenePhase == .active
             ble.handleScenePhase(active: active, background: scenePhase == .background)
             if active { location.start() } else if scenePhase == .background { location.stop() }
+            syncWifiScan()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -179,6 +180,12 @@ struct ContentView: View {
             // coordinates.
             ble.handleScenePhase(active: phase == .active, background: phase == .background)
             if phase == .background { location.stop() } else if phase == .active { location.start() }
+            syncWifiScan()
+        }
+        // The Wi-Fi scan runs with the Bluetooth scan: a sweep when it starts,
+        // then one every 2 minutes while it runs and the app is in front.
+        .onChange(of: ble.scanning) { _ in
+            syncWifiScan()
         }
         .onChange(of: selectedTab) { _ in
             rssiFocused = false
@@ -242,15 +249,9 @@ struct ContentView: View {
                 }
                 .padding(.vertical, 11)
             }
-            // Nearby Wi-Fi from the public database, on the same tab as the
-            // live Bluetooth display. iPhone gives apps no live Wi-Fi scan.
-            WatchWifiCard(
-                wifiLookup: wifiLookup,
-                location: location,
-                wifiRadius: $wifiRadius,
-                wigleName: wigleName,
-                wigleToken: wigleToken
-            )
+            // Wi-Fi scan of the network this iPhone is joined to, on the same
+            // tab as the live Bluetooth display. It runs with every scan.
+            WatchWifiCard(wifi: wifiLan)
         }
     }
 
@@ -1031,251 +1032,86 @@ struct ContentView: View {
                     }
                 }
             }
-            Text("iPhone does not let apps scan the Wi-Fi radio. Above: the network you are on, and the devices that answer Bonjour on it.")
+            Text("The network this iPhone is on, and the devices that answer Bonjour on it. iPhone does not let apps scan the Wi-Fi radio.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
                 .fixedSize(horizontal: false, vertical: true)
-            nearbyWifiPanel
+            wifiScanPanel
         }
     }
 
-    // The honest workaround for the iOS Wi-Fi limit: look the location up in
-    // public wardriving databases. Not a live scan, and the text says so.
+    // The honest workaround for the iOS Wi-Fi limit: a live scan of the Wi-Fi
+    // network this iPhone is joined to. Not a scan of neighboring networks
+    // (iPhone gives apps no way to do that), and the text says so.
 
-    private var wigleKeySet: Bool {
-        !wigleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !wigleToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var wifiScanFlagged: Int { wifiLan.devices.filter { $0.flagged }.count }
+
+    private var wifiScanDot: Color {
+        if wifiLan.isScanning { return Theme.amber }
+        if !wifiLan.onWifi { return Theme.textTertiary }
+        return wifiScanFlagged > 0 ? Theme.mint : (wifiLan.devices.isEmpty ? Theme.textTertiary : Theme.sky)
     }
 
-    private var visibleWifiNetworks: [NearbyNetwork] {
-        if showAllWifi || wifiLookup.networks.count <= WifiLookupManager.collapsedShown {
-            return wifiLookup.networks
-        }
-        return Array(wifiLookup.networks.prefix(WifiLookupManager.collapsedShown))
-    }
-
-    private var nearbyWifiPanel: some View {
+    private var wifiScanPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Nearby Wi-Fi · public database")
+            Text("Wi-Fi scan · this network")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 4)
             Panel {
                 DotRow(
-                    color: wifiLookup.isLoading || wifiLookup.errorText != nil ? Theme.amber : (wifiLookup.totalCount > 0 ? Theme.mint : Theme.textTertiary),
-                    title: "Look up networks near me",
-                    subtitle: wifiLookup.statusText
+                    color: wifiScanDot,
+                    title: wifiLan.onWifi ? wifiLan.networkText : "Wi-Fi scan",
+                    subtitle: wifiLan.statusText,
+                    digits: true
                 ) {
-                    if wifiLookup.isLoading {
+                    if wifiLan.isScanning {
                         ProgressView()
                             .progressViewStyle(.circular)
                             .tint(Theme.mint)
                             .frame(width: 64, height: 32)
                     } else {
-                        SmallButton(
-                            title: wifiLookup.hasSearched ? "Again" : "Look Up",
-                            systemImage: "wifi",
-                            tint: Theme.mint
-                        ) {
-                            lookupWifi()
+                        SmallButton(title: "Scan", systemImage: "wifi", tint: Theme.mint) {
+                            rssiFocused = false
+                            wifiLan.scanNow()
                         }
-                        .disabled(location.latitude == nil)
-                        .opacity(location.latitude == nil ? 0.4 : 1)
-                        .accessibilityLabel("Look up nearby Wi-Fi networks in public databases")
+                        .accessibilityLabel("Scan the Wi-Fi network this iPhone is joined to")
                     }
                 }
-                RowDivider()
-                HStack(spacing: 10) {
-                    Text("Radius")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(Theme.textSecondary)
-                    Picker("Radius", selection: $wifiRadius) {
-                        Text("100 m").tag(100.0)
-                        Text("300 m").tag(300.0)
-                        Text("1 km").tag(1000.0)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.vertical, 10)
-                RowDivider()
-                DisclosureGroup(isExpanded: $showWifiKey) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("WiGLE is the largest public wardriving database. A free account gives an API name and token at wigle.net/account. Both stay on this iPhone and go only to WiGLE. A free account has a small daily query limit that resets at midnight Pacific time, so press Look Up only when you need it.")
-                            .font(.footnote)
-                            .foregroundColor(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        TextField("API name", text: $wigleName)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.footnote.monospaced())
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 38)
-                            .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .stroke(Theme.hairline, lineWidth: 1)
-                            )
-                            .accessibilityLabel("WiGLE API name")
-                        SecureField("API token", text: $wigleToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.footnote.monospaced())
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 38)
-                            .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .stroke(Theme.hairline, lineWidth: 1)
-                            )
-                            .accessibilityLabel("WiGLE API token")
-                        Link(destination: URL(string: "https://wigle.net/account")!) {
-                            Label("Open wigle.net/account for a free key", systemImage: "safari.fill")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundColor(Theme.sky)
+                if !wifiLan.devices.isEmpty {
+                    RowDivider()
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(wifiLan.devices.count) \(wifiLan.devices.count == 1 ? "device" : "devices") on this network")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                            Text(wifiScanFlagged > 0 ? "\(wifiScanFlagged) flagged · runs with every Squatcher scan" : "Nothing flagged · runs with every Squatcher scan")
+                                .font(.caption)
+                                .foregroundColor(wifiScanFlagged > 0 ? Theme.mint : Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        Spacer(minLength: 6)
                     }
-                    .padding(.top, 8)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key.fill")
-                            .font(.caption.weight(.semibold))
-                        Text(wigleKeySet ? "WiGLE key set" : "WiGLE key (free, optional)")
-                            .font(.footnote.weight(.semibold))
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundColor(wigleKeySet ? Theme.mint : Theme.textSecondary)
-                }
-                .tint(Theme.textTertiary)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.vertical, 12)
-            }
-            if wifiLookup.hasSearched && !wifiLookup.networks.isEmpty {
-                wifiResultsPanel
-            }
-            wifiFootnote
-        }
-    }
-
-    private var wifiResultsPanel: some View {
-        Panel {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(wifiLookup.totalCount) recorded \(wifiLookup.totalCount == 1 ? "network" : "networks")")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                    Text(wifiSummaryText)
-                        .font(.caption)
-                        .foregroundColor(wifiLookup.openTotal > 0 ? Theme.amber : Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 6)
-                if wifiLookup.networks.count > WifiLookupManager.collapsedShown || showAllWifi {
-                    SmallButton(
-                        title: showAllWifi ? "Less" : "All \(wifiLookup.networks.count)",
-                        systemImage: showAllWifi ? "chevron.up" : "chevron.down",
-                        tint: Theme.sky
-                    ) {
-                        showAllWifi.toggle()
-                    }
-                    .accessibilityLabel(showAllWifi ? "Show fewer networks" : "Show all \(wifiLookup.networks.count) networks")
-                }
-            }
-            .padding(.horizontal, Metrics.rowPadding)
-            .padding(.vertical, 10)
-            ForEach(visibleWifiNetworks) { net in
-                RowDivider()
-                wifiNetworkRow(net)
-            }
-            if let error = wifiLookup.errorText {
-                RowDivider()
-                Text(error)
-                    .font(.footnote)
-                    .foregroundColor(Theme.amber)
                     .padding(.horizontal, Metrics.rowPadding)
                     .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private var wifiSummaryText: String {
-        var parts: [String] = [
-            "\(wifiLookup.openTotal) open",
-            "\(wifiLookup.weakTotal) weak (open or WEP)",
-        ]
-        if !wifiLookup.sourcesText.isEmpty { parts.append("from \(wifiLookup.sourcesText)") }
-        if wifiLookup.totalCount > wifiLookup.networks.count {
-            parts.append("nearest \(wifiLookup.networks.count) shown")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func wifiNetworkRow(_ net: NearbyNetwork) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: net.security.isOpen ? "lock.open.fill" : "lock.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(net.security.isOpen ? Theme.amber : (net.security == .wep ? Theme.coral : Theme.mint))
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(net.displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(net.ssid.isEmpty ? Theme.textSecondary : .white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(wifiSubtitle(net))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(net.security.isWeak ? Theme.amber : Theme.textSecondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(WifiLookupManager.distanceText(net.distance))
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundColor(.white)
-                if !WifiLookupManager.seenText(net.lastSeen).isEmpty {
-                    Text("seen \(WifiLookupManager.seenText(net.lastSeen))")
-                        .font(.caption2)
-                        .foregroundColor(Theme.textTertiary)
+                    ForEach(wifiLan.devices) { device in
+                        RowDivider()
+                        WifiDeviceRow(device: device)
+                    }
                 }
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func wifiSubtitle(_ net: NearbyNetwork) -> String {
-        var parts = [net.security.rawValue]
-        if net.channel > 0 { parts.append("ch \(net.channel)") }
-        if let rssi = net.bestRssi { parts.append("best \(rssi) dBm") }
-        return parts.joined(separator: " · ")
-    }
-
-    private var wifiFootnote: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("These names come from public wardriving databases, not from this iPhone's radio: they are networks that were recorded near here before. iOS does not let apps scan Wi-Fi. The only live scanner on iPhone is inside Apple's AirPort Utility, if you already have it (Settings › Apps › AirPort Utility › Wi-Fi Scanner).")
+            Text("iPhone does not let apps list neighboring Wi-Fi networks. This scans the Wi-Fi network this iPhone is joined to: the router, the devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan and on the Scan button; devices found while a Squatcher scan is running are saved in that scan's file next to the Bluetooth devices. The firmware's own Wi-Fi rules (FLOCK, AXON, dashcam and camera names, Pineapple, pwned) run on every name a device gives, plus camera, recorder and doorbell brand words (Hikvision, Dahua, Ring, Meta...).")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
-            if !wigleKeySet && wifiLookup.hasSearched && !wifiLookup.isLoading && wifiLookup.totalCount == 0 && wifiLookup.errorText == nil {
-                Text("No WiGLE key yet. WiGLE has far more coverage than the two keyless databases. Tap WiGLE key above to add a free key.")
-                    .font(.footnote)
-                    .foregroundColor(Theme.amber)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                .padding(.horizontal, 4)
         }
-        .padding(.horizontal, 4)
     }
 
-    private func lookupWifi() {
-        rssiFocused = false
-        guard let lat = location.latitude, let lon = location.longitude else { return }
-        showAllWifi = false
-        wifiLookup.lookup(lat: lat, lon: lon, radius: wifiRadius, wigleName: wigleName, wigleToken: wigleToken)
+    // The Wi-Fi scan follows the Bluetooth scan (see WifiLanScanner.sync).
+    private func syncWifiScan() {
+        wifiLan.sync(bleScanning: ble.scanning, appActive: scenePhase == .active)
     }
 
     // MARK: Watch page

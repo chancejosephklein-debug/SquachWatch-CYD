@@ -1,44 +1,33 @@
 import SwiftUI
 
-// Nearby Wi-Fi on the Watch tab: the same public-database lookup as the
-// Signals tab, right under the live Bluetooth display. iPhone gives apps no
-// live Wi-Fi scan (Apple TN3111), so these rows are networks that wardrivers
-// recorded near here, not readings from this iPhone's radio, and the card
-// says so. One lookup feeds this card and the Signals panel, and the last
-// result is saved in settings, so one WiGLE query goes a long way. The nearest
-// three show first; All opens the rest of the list right here.
+// Wi-Fi scan on the Watch tab: the same live scan of the joined network as the
+// Signals tab, right under the live Bluetooth display. It runs with every
+// Squatcher scan. Flagged devices (FLOCK, AXON, CAMERA...) show first; the
+// first three show here and All opens the rest of the list.
 struct WatchWifiCard: View {
-    @ObservedObject var wifiLookup: WifiLookupManager
-    @ObservedObject var location: LocationManager
-    // The radius, WiGLE key and tab switch all come from the Signals tab's
-    // own settings, so both tabs always look up the same thing.
-    @Binding var wifiRadius: Double
-    let wigleName: String
-    let wigleToken: String
+    @ObservedObject var wifi: WifiLanScanner
 
     private static let glanceCount = 3
     @State private var showAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Nearby Wi-Fi · public database")
+            Text("Wi-Fi scan · this network")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 4)
             Panel {
-                lookupRow
-                RowDivider()
-                radiusRow
-                if !wifiLookup.networks.isEmpty {
+                statusRow
+                if !wifi.devices.isEmpty {
                     RowDivider()
                     summaryRow
-                    ForEach(glanceNetworks) { net in
+                    ForEach(glanceDevices) { device in
                         RowDivider()
-                        glanceRow(net)
+                        WifiDeviceRow(device: device, compact: true)
                     }
                 }
             }
-            Text("Past sightings from public wardriving databases, not a live Wi-Fi scan: iPhone hides nearby Wi-Fi from apps. The last result is saved on this iPhone, so one lookup also shows after a relaunch and on the Signals tab.")
+            Text("Scans the Wi-Fi network this iPhone is joined to, with every Squatcher scan: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring Wi-Fi networks.")
                 .font(.footnote)
                 .foregroundColor(Theme.textTertiary)
                 .padding(.horizontal, 4)
@@ -46,135 +35,103 @@ struct WatchWifiCard: View {
         }
     }
 
-    private var glanceNetworks: [NearbyNetwork] {
-        if showAll || wifiLookup.networks.count <= WatchWifiCard.glanceCount { return wifiLookup.networks }
-        return Array(wifiLookup.networks.prefix(WatchWifiCard.glanceCount))
+    private var glanceDevices: [WifiLanDevice] {
+        if showAll || wifi.devices.count <= WatchWifiCard.glanceCount { return wifi.devices }
+        return Array(wifi.devices.prefix(WatchWifiCard.glanceCount))
     }
+
+    private var flaggedCount: Int { wifi.devices.filter { $0.flagged }.count }
 
     private var dotColor: Color {
-        if wifiLookup.isLoading || wifiLookup.errorText != nil { return Theme.amber }
-        return wifiLookup.totalCount > 0 ? Theme.mint : Theme.textTertiary
+        if wifi.isScanning { return Theme.amber }
+        if !wifi.onWifi { return Theme.textTertiary }
+        return flaggedCount > 0 ? Theme.mint : (wifi.devices.isEmpty ? Theme.textTertiary : Theme.sky)
     }
 
-    private var lookupRow: some View {
+    private var statusRow: some View {
         DotRow(
             color: dotColor,
-            title: "Look up networks near me",
-            subtitle: wifiLookup.statusText
+            title: wifi.onWifi ? wifi.networkText : "Wi-Fi scan",
+            subtitle: wifi.statusText,
+            digits: true
         ) {
-            if wifiLookup.isLoading {
+            if wifi.isScanning {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .tint(Theme.mint)
                     .frame(width: 64, height: 32)
             } else {
-                SmallButton(
-                    title: wifiLookup.hasSearched ? "Again" : "Look Up",
-                    systemImage: "wifi",
-                    tint: Theme.mint
-                ) {
-                    lookup()
+                SmallButton(title: "Scan", systemImage: "wifi", tint: Theme.mint) {
+                    wifi.scanNow()
                 }
-                .disabled(location.latitude == nil)
-                .opacity(location.latitude == nil ? 0.4 : 1)
-                .accessibilityLabel("Look up nearby Wi-Fi networks in public databases")
+                .accessibilityLabel("Scan the Wi-Fi network this iPhone is joined to")
             }
         }
-    }
-
-    private var radiusRow: some View {
-        HStack(spacing: 10) {
-            Text("Radius")
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textSecondary)
-            Picker("Radius", selection: $wifiRadius) {
-                Text("100 m").tag(100.0)
-                Text("300 m").tag(300.0)
-                Text("1 km").tag(1000.0)
-            }
-            .pickerStyle(.segmented)
-        }
-        .padding(.horizontal, Metrics.rowPadding)
-        .padding(.vertical, 10)
-    }
-
-    private var summaryText: String {
-        var parts: [String] = [
-            "\(wifiLookup.openTotal) open",
-            "\(wifiLookup.weakTotal) weak (open or WEP)",
-        ]
-        if !wifiLookup.sourcesText.isEmpty { parts.append("from \(wifiLookup.sourcesText)") }
-        return parts.joined(separator: " · ")
     }
 
     private var summaryRow: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(wifiLookup.totalCount) recorded \(wifiLookup.totalCount == 1 ? "network" : "networks")")
+                Text("\(wifi.devices.count) \(wifi.devices.count == 1 ? "device" : "devices") on this network")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
-                Text(summaryText)
+                Text(flaggedCount > 0 ? "\(flaggedCount) flagged · runs with every Squatcher scan" : "Nothing flagged · runs with every Squatcher scan")
                     .font(.caption)
-                    .foregroundColor(wifiLookup.openTotal > 0 ? Theme.amber : Theme.textSecondary)
+                    .foregroundColor(flaggedCount > 0 ? Theme.mint : Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 6)
-            if wifiLookup.networks.count > WatchWifiCard.glanceCount || showAll {
+            if wifi.devices.count > WatchWifiCard.glanceCount || showAll {
                 SmallButton(
-                    title: showAll ? "Less" : "All \(wifiLookup.networks.count)",
+                    title: showAll ? "Less" : "All \(wifi.devices.count)",
                     systemImage: showAll ? "chevron.up" : "chevron.down",
                     tint: Theme.sky
                 ) {
                     showAll.toggle()
                 }
-                .accessibilityLabel(showAll ? "Show fewer networks" : "Show all \(wifiLookup.networks.count) networks")
+                .accessibilityLabel(showAll ? "Show fewer devices" : "Show all \(wifi.devices.count) devices")
             }
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 10)
     }
+}
 
-    private func glanceRow(_ net: NearbyNetwork) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: net.security.isOpen ? "lock.open.fill" : "lock.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(net.security.isOpen ? Theme.amber : (net.security == .wep ? Theme.coral : Theme.mint))
-                .frame(width: 20)
+// One Wi-Fi device row, shared by the Watch card, the Signals panel and the
+// scan session sheet. Flagged rows show their type code in the mint capsule
+// (FLOCK, AXON, CAMERA...), others their kind (ROUTER, TV...).
+struct WifiDeviceRow: View {
+    let device: WifiLanDevice
+    var compact = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            ScanCategoryBadge(category: device.flagged ? device.type : device.kind, matched: device.flagged)
+                .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(net.displayName)
+                Text(device.name)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(net.ssid.isEmpty ? Theme.textSecondary : .white)
+                    .foregroundColor(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(glanceSubtitle(net))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(net.security.isWeak ? Theme.amber : Theme.textSecondary)
-                    .lineLimit(1)
+                Text(device.subtitle)
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(device.flagged ? Theme.mint : Theme.textSecondary)
+                    .lineLimit(compact ? 1 : 2)
+                if !device.evidence.isEmpty {
+                    Text(device.evidence)
+                        .font(.caption2)
+                        .foregroundColor(Theme.textTertiary)
+                        .lineLimit(compact ? 1 : 3)
+                }
             }
-            Spacer(minLength: 6)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(WifiLookupManager.distanceText(net.distance))
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundColor(.white)
-                Text(net.source)
-                    .font(.caption2)
-                    .foregroundColor(Theme.textTertiary)
-                    .lineLimit(1)
-            }
+            Spacer(minLength: 4)
+            Text(device.ip)
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(Theme.textTertiary)
+                .padding(.top, 2)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 9)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func glanceSubtitle(_ net: NearbyNetwork) -> String {
-        var parts = [net.security.rawValue]
-        if net.channel > 0 { parts.append("ch \(net.channel)") }
-        return parts.joined(separator: " · ")
-    }
-
-    private func lookup() {
-        guard let lat = location.latitude, let lon = location.longitude else { return }
-        wifiLookup.lookup(lat: lat, lon: lon, radius: wifiRadius, wigleName: wigleName, wigleToken: wigleToken)
     }
 }

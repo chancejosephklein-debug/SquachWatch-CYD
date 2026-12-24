@@ -42,6 +42,9 @@ struct ScanSessionCard: View {
         parts.append("\(session.adverts.formatted()) \(session.adverts == 1 ? "advert" : "adverts")")
         let n = session.devices.count
         parts.append("\(n) \(n == 1 ? "device" : "devices")")
+        if session.wifiCount > 0 {
+            parts.append("\(session.wifiCount) Wi-Fi")
+        }
         if !session.live {
             parts.append(session.stateText)
         }
@@ -193,7 +196,8 @@ struct ScanSessionView: View {
                     headerPanel
                     statsPanel
                     devicesSection
-                    Text("Every device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device for all its details. The scan file is saved in SquachWatch-Logs/Scans.")
+                    wifiSection
+                    Text("Every Bluetooth device this scan heard, matched or not, is one row: first and last time, advert count and best signal. Tap a device for all its details. Wi-Fi devices found on the joined network are listed under Wi-Fi devices. The scan file is saved in SquachWatch-Logs/Scans.")
                         .font(.footnote)
                         .foregroundColor(Theme.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -280,6 +284,16 @@ struct ScanSessionView: View {
                         mono: true,
                         note: "Devices that matched the firmware's signature tables (FLOCK, AXON, META...). All other devices are still in the list below."
                     )
+                    if session.wifiCount > 0 {
+                        ScanDetailRow(
+                            label: "Wi-Fi devices",
+                            value: session.wifiFlaggedCount > 0
+                                ? "\(session.wifiCount) on the joined network · \(session.wifiFlaggedCount) flagged"
+                                : "\(session.wifiCount) on the joined network",
+                            mono: true,
+                            note: "Found by the Wi-Fi scan on the Wi-Fi network this iPhone was joined to (router, devices that answer a UPnP search, hosts with open camera or web ports), classified with the firmware's Wi-Fi rules."
+                        )
+                    }
                 }
             }
         }
@@ -288,7 +302,7 @@ struct ScanSessionView: View {
     @ViewBuilder
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Devices in this scan")
+            Text("Bluetooth devices in this scan")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
                 .padding(.horizontal, 4)
@@ -328,6 +342,64 @@ struct ScanSessionView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    // Wi-Fi devices found on the network the phone was joined to during this
+    // scan, written by the engine under the wifi_* table.
+    @ViewBuilder
+    private var wifiSection: some View {
+        if !session.wifi.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Wi-Fi devices on the joined network")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 4)
+                Panel {
+                    VStack(spacing: 0) {
+                        ForEach(Array(session.wifi.enumerated()), id: \.offset) { item in
+                            if item.offset > 0 { RowDivider() }
+                            wifiRow(item.element)
+                        }
+                    }
+                }
+                Text("Every device the Wi-Fi scan found on the Wi-Fi network this iPhone was joined to during the scan, matched or not. Flagged rows matched the firmware's Wi-Fi rules or a camera, recorder or doorbell brand word.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textTertiary)
+                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func wifiRow(_ device: ScanWifiDevice) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            ScanCategoryBadge(category: device.flagged ? device.type : device.kind, matched: device.flagged)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(device.summaryLine)
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(device.flagged ? Theme.mint : Theme.textSecondary)
+                    .lineLimit(2)
+                if !device.evidence.isEmpty {
+                    Text(device.evidence)
+                        .font(.caption2)
+                        .foregroundColor(Theme.textTertiary)
+                        .lineLimit(3)
+                }
+            }
+            Spacer(minLength: 4)
+            Text(device.address)
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(Theme.textTertiary)
+                .padding(.top, 2)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 9)
     }
 
     private func groupHeader(_ group: DeviceGroup) -> some View {

@@ -233,6 +233,15 @@ final class EngineController: NSObject, ObservableObject {
         _ = sqw_ios_set_location(lat, lon, accuracy, epoch)
     }
 
+    // One device the Wi-Fi scan found on the joined network, into the scan
+    // session file that is being written now. The engine ignores it when no
+    // scan is active.
+    func noteWifiScan(_ device: WifiLanDevice) {
+        let epoch = Int64(Date().timeIntervalSince1970)
+        _ = sqw_ios_scan_wifi(epoch, device.ip, device.name, device.kind, device.type, device.vendor,
+                              device.conf, device.heading, device.model, device.services, device.evidence)
+    }
+
     // ---- Look tab ----
     func setCharacter(_ index: Int) {
         _ = sqw_ios_set_char(Int32(index))

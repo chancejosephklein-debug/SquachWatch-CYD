@@ -31,7 +31,7 @@ targets:
       - path: App/BleManager.swift
       - path: App/LocationManager.swift
       - path: App/LocalNetwork.swift
-      - path: App/WifiLookup.swift
+      - path: App/WifiLan.swift
       - path: App/DeviceDetail.swift
       - path: App/WatchWifi.swift
       - path: App/AdPayload.swift

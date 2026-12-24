@@ -214,6 +214,14 @@ struct ScanRec {
     std::string lat, lon, acc, lastLat, lastLon, lastAcc;
 };
 
+// One device on the Wi-Fi network the phone is joined to, found by the app's
+// Wi-Fi scan (router, UPnP device, host with an open camera / web / RTSP
+// port). Keyed by IPv4 address.
+struct ScanWifiRec {
+    long long first = 0, last = 0;
+    std::string address, name, kind, type, vendor, conf, heading, model, services, evidence;
+};
+
 struct ScanSessionState {
     bool active = false;
     long long started = 0, ended = 0, updated = 0, lastWrite = 0;
@@ -221,6 +229,8 @@ struct ScanSessionState {
     std::string file, name, reason;
     std::vector<std::string> order;
     std::map<std::string, ScanRec> recs;
+    std::vector<std::string> wifiOrder;
+    std::map<std::string, ScanWifiRec> wifiRecs;
 };
 
 ScanSessionState g_scan;
@@ -303,6 +313,13 @@ const char kScanColumns[] =
     "mfg_data,services,service_data,payloads,payload_count,lat,lon,acc,"
     "last_lat,last_lon,last_acc\n";
 
+// The Wi-Fi scan's table, written after the Bluetooth rows only when the
+// session found at least one device on the joined network.
+const char kScanWifiColumns[] =
+    "wifi_address,wifi_name,wifi_kind,wifi_type,wifi_vendor,wifi_conf,"
+    "wifi_heading,wifi_model,wifi_services,wifi_evidence,wifi_first_seen,"
+    "wifi_last_seen\n";
+
 std::string scanBuild() {
     std::string out;
     out.reserve(2048 + g_scan.order.size() * 400);
@@ -319,6 +336,7 @@ std::string scanBuild() {
     out += "# updated," + scanIsoUtc(g_scan.updated > 0 ? g_scan.updated : g_scan.started) + "\n";
     out += "# adverts," + std::to_string(g_scan.totalAdverts) + "\n";
     out += "# devices," + std::to_string(g_scan.order.size()) + "\n";
+    out += "# wifi_devices," + std::to_string(g_scan.wifiOrder.size()) + "\n";
     // What the scan heard, by group label, most seen first.
     std::map<std::string, int> catCount;
     for (const auto& id : g_scan.order) {
@@ -388,6 +406,35 @@ std::string scanBuild() {
         add(r.lastAcc);
         out += row;
         out += '\n';
+    }
+    if (!g_scan.wifiOrder.empty()) {
+        out += kScanWifiColumns;
+        for (const auto& addr : g_scan.wifiOrder) {
+            auto it = g_scan.wifiRecs.find(addr);
+            if (it == g_scan.wifiRecs.end()) continue;
+            const ScanWifiRec& r = it->second;
+            std::string row;
+            bool firstField = true;
+            auto add = [&row, &firstField](const std::string& v) {
+                if (!firstField) row += ',';
+                row += v;
+                firstField = false;
+            };
+            add(r.address);
+            add(r.name);
+            add(r.kind);
+            add(r.type);
+            add(r.vendor);
+            add(r.conf);
+            add(r.heading);
+            add(r.model);
+            add(r.services);
+            add(r.evidence);
+            add(scanIsoUtc(r.first));
+            add(scanIsoUtc(r.last));
+            out += row;
+            out += '\n';
+        }
     }
     return out;
 }
@@ -811,6 +858,62 @@ const char* sqw_ios_classify_ble(const uint8_t* payload, int len) {
     return out.c_str();
 }
 
+// ---- Wi-Fi labels: what the firmware's Wi-Fi rules call a network ----------
+// Mirrors processWiFiQ() in src/detection.cpp: the OUI table on the BSSID with
+// that row's own grade first, then lookupSsid() when that finds nothing (its
+// rows have no per-row grade, so the type's grade is used). The vendor label
+// comes from the table that matched and the title is the firmware's device
+// page heading. The iPhone gives no BSSID for the joined network, so the app
+// calls it with bssid "" and the name alone decides.
+const char* sqw_ios_classify_wifi(const char* ssid, const char* bssid) {
+    const char* name = ssid ? ssid : "";
+    DetectionType type = DetectionType::UNKNOWN;
+    Confidence conf = Confidence::HIGH_CONF;
+    bool matchedBySsid = false;
+    uint8_t mac[6] = {0};
+    bool haveMac = false;
+    if (bssid && *bssid) {
+        unsigned b[6] = {0};
+        int got = sscanf(bssid, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]);
+        if (got != 6)
+            got = sscanf(bssid, "%x-%x-%x-%x-%x-%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]);
+        if (got == 6) {
+            bool ok = true;
+            for (int i = 0; i < 6; i++) {
+                if (b[i] > 0xFF) ok = false;
+                mac[i] = (uint8_t)b[i];
+            }
+            haveMac = ok;
+        }
+    }
+    if (haveMac) type = lookupOui(mac, &conf);
+    if (type == DetectionType::UNKNOWN && name[0]) {
+        type = lookupSsid(name);
+        matchedBySsid = (type != DetectionType::UNKNOWN);
+        if (matchedBySsid) conf = confidenceFor(type);
+    }
+    static std::string out;
+    if (type == DetectionType::UNKNOWN) {
+        out = "{\"type\":\"\",\"title\":\"\",\"vendor\":\"\",\"conf\":\"\"}";
+        return out.c_str();
+    }
+    const char* vendor = nullptr;
+    if (matchedBySsid) vendor = ssidVendorName(name);
+    else if (haveMac) vendor = ouiVendor(mac);
+    if (!vendor || !*vendor) vendor = detectionTypeName(type);
+    const std::string title = DetectionInfo::titleFor(type, vendor, name);
+    out = "{\"type\":\"";
+    out += detectionTypeName(type);
+    out += "\",\"title\":\"";
+    out += jsonEscaped(title.c_str());
+    out += "\",\"vendor\":\"";
+    out += jsonEscaped(vendor);
+    out += "\",\"conf\":\"";
+    out += confidenceLabel(conf);
+    out += "\"}";
+    return out.c_str();
+}
+
 // ---- BLE scan sessions: every advert the phone hears, one CSV per scan ------
 int sqw_ios_scan_begin(long long epoch_sec) {
     if (g_scan.active) return 0;
@@ -899,6 +1002,36 @@ int sqw_ios_scan_note(long long epoch_sec, const char* id, const char* name, int
     if (epoch_sec > g_scan.updated) g_scan.updated = epoch_sec;
     // A snapshot about every 3 s (and always at the end), so the file on disk
     // is never far behind a running scan.
+    if (epoch_sec - g_scan.lastWrite >= 3) scanWrite();
+    return 1;
+}
+
+int sqw_ios_scan_wifi(long long epoch_sec, const char* address, const char* name,
+                      const char* kind, const char* type, const char* vendor,
+                      const char* conf, const char* heading, const char* model,
+                      const char* services, const char* evidence) {
+    if (!g_scan.active || !address || !*address || epoch_sec <= 0) return 0;
+    if (epoch_sec < g_scan.started) epoch_sec = g_scan.started;
+    auto ins = g_scan.wifiRecs.emplace(address, ScanWifiRec());
+    ScanWifiRec& r = ins.first->second;
+    if (ins.second) {
+        g_scan.wifiOrder.push_back(address);
+        r.first = epoch_sec;
+    }
+    r.last = epoch_sec;
+    r.address = scanSafe(address, 40);
+    if (name && *name) r.name = scanSafe(name, 64);
+    if (kind && *kind) r.kind = scanSafe(kind, 24);
+    if (type && *type) r.type = scanSafe(type, 24);
+    if (vendor && *vendor) r.vendor = scanSafe(vendor, 40);
+    if (conf && *conf) r.conf = scanSafe(conf, 16);
+    if (heading && *heading) r.heading = scanSafe(heading, 40);
+    if (model && *model) r.model = scanSafe(model, 64);
+    if (services && *services) r.services = scanSafe(services, 160);
+    if (evidence && *evidence) r.evidence = scanSafe(evidence, 240);
+    if (epoch_sec > g_scan.updated) g_scan.updated = epoch_sec;
+    // Same snapshot rule as the Bluetooth notes: the file on disk stays a few
+    // seconds behind a running scan.
     if (epoch_sec - g_scan.lastWrite >= 3) scanWrite();
     return 1;
 }

@@ -566,6 +566,52 @@ int main(int argc, char** argv) {
         }
         const std::string flockHex = "02010605FFC8090001020F094653204578742042617474657279";
 
+        // Wi-Fi labels: the firmware's own Wi-Fi rules on a network or device
+        // name, in processWiFiQ() order (OUI on the BSSID first, then SSID).
+        std::string wj = sqw_ios_classify_wifi("Flock Camera net", "");
+        if (wj.find("\"type\":\"FLOCK\"") == std::string::npos ||
+            wj.find("\"vendor\":\"Flock-Cam\"") == std::string::npos ||
+            wj.find("\"conf\":\"HIGH CONF\"") == std::string::npos ||
+            wj.find("\"title\":\"\"") != std::string::npos) {
+            std::fprintf(stderr, "wifi classify Flock Camera wrong: %s\n", wj.c_str());
+            return fail("wifi classify Flock Camera wrong");
+        }
+        wj = sqw_ios_classify_wifi("AXON-1234", "");
+        if (wj.find("\"type\":\"AXON\"") == std::string::npos ||
+            wj.find("\"vendor\":\"Axon-Field\"") == std::string::npos) {
+            std::fprintf(stderr, "wifi classify AXON wrong: %s\n", wj.c_str());
+            return fail("wifi classify AXON wrong");
+        }
+        wj = sqw_ios_classify_wifi("flock-ABCD", "");
+        if (wj.find("\"type\":\"FLOCK\"") == std::string::npos ||
+            wj.find("\"vendor\":\"Flock-Setup\"") == std::string::npos) {
+            return fail("wifi classify flock- prefix wrong");
+        }
+        wj = sqw_ios_classify_wifi("Flock", "");
+        if (wj.find("\"type\":\"FLOCK\"") == std::string::npos) {
+            return fail("wifi classify bare Flock wrong");
+        }
+        wj = sqw_ios_classify_wifi("VIOFO_A119", "");
+        if (wj.find("\"type\":\"CAMERA\"") == std::string::npos ||
+            wj.find("\"vendor\":\"Viofo\"") == std::string::npos) {
+            return fail("wifi classify dashcam wrong");
+        }
+        // A BSSID in the OUI table wins over the name and carries its own grade.
+        wj = sqw_ios_classify_wifi("Home WiFi", "B4:1E:52:A0:00:5C");
+        if (wj.find("\"type\":\"FLOCK\"") == std::string::npos ||
+            wj.find("\"vendor\":\"Flock-MA-L\"") == std::string::npos ||
+            wj.find("\"conf\":\"HIGH CONF\"") == std::string::npos) {
+            std::fprintf(stderr, "wifi classify OUI wrong: %s\n", wj.c_str());
+            return fail("wifi classify OUI wrong");
+        }
+        wj = sqw_ios_classify_wifi("Home WiFi 5G", "");
+        if (wj != "{\"type\":\"\",\"title\":\"\",\"vendor\":\"\",\"conf\":\"\"}") {
+            std::fprintf(stderr, "wifi classify matched an ordinary network: %s\n", wj.c_str());
+            return fail("wifi classify matched an ordinary network");
+        }
+        wj = sqw_ios_classify_wifi(nullptr, nullptr);
+        if (wj.find("\"type\":\"\"") == std::string::npos) return fail("wifi classify null input wrong");
+
         // Same FLOCK device three times (stronger later, a longer payload, a
         // new fix), an unnamed iPhone advert (no detection) with no fix, and a
         // name with a comma and a line break.
@@ -599,6 +645,12 @@ int main(int argc, char** argv) {
                                iphone.data(), (int)iphone.size(), 0.0, 0.0, 0.0)) {
             return fail("note 4 rejected");
         }
+        // Wi-Fi scan rows travel in the same session file, in their own table.
+        if (sqw_ios_scan_wifi(t0 + 2, "192.168.1.10", "Flock Camera net", "Camera", "FLOCK",
+                              "Flock-Cam", "HIGH CONF", "FLOCK CAMERA", "", "UPnP;HTTP:80",
+                              "UPnP: Flock Camera") != 1) {
+            return fail("scan wifi note rejected");
+        }
         // 4 s after the start: this note also writes the mid-scan snapshot.
         if (!sqw_ios_scan_note(t0 + 4, "A1:B2:C3:D4:E5:F6", "", -49, "FLOCK", "", "", "", "", "", "",
                                1, -60, "", "", "", "", "", flock2.data(), (int)flock2.size(), 0.0, 0.0, 0.0)) {
@@ -607,10 +659,23 @@ int main(int argc, char** argv) {
         // A snapshot went out mid-scan (3 s passed): rows are on disk, no end yet.
         s = readFile(f1);
         if (!contains(s, "# devices,3\n") || contains(s, "# ended,") ||
-            !contains(s, "# adverts,5\n") ||
+            !contains(s, "# adverts,5\n") || !contains(s, "# wifi_devices,1\n") ||
+            !contains(s, "wifi_address,wifi_name,wifi_kind,wifi_type,wifi_vendor,wifi_conf,") ||
+            !contains(s, "\n192.168.1.10,Flock Camera net,Camera,FLOCK,Flock-Cam,HIGH CONF,FLOCK CAMERA,,UPnP;HTTP:80,UPnP: Flock Camera,") ||
             !contains(s, ",FLOCK,FLOCK,Flock-BLE,HIGH CONF,FLOCK POWER,FS Ext Battery,A1:B2:C3:D4:E5:F6,")) {
             return fail("mid-scan snapshot missing rows");
         }
+        // A second Wi-Fi device, and an update to the first: the first time is
+        // kept, empty fields do not erase what was known, the rest is replaced.
+        if (sqw_ios_scan_wifi(t0 + 6, "192.168.1.10", "", "", "", "", "", "", "",
+                              "UPnP;HTTP:80;RTSP:554", "HTTP title: Flock Camera") != 1) {
+            return fail("scan wifi update rejected");
+        }
+        if (sqw_ios_scan_wifi(t0 + 6, "192.168.1.1", "Router, Inc.\nModel", "Router", "", "", "", "",
+                              "WAX610", "UPnP;HTTP:80", "UPnP: InternetGatewayDevice") != 1) {
+            return fail("scan wifi second device rejected");
+        }
+        // 65 s after the start: the end writes the final file.
         if (!sqw_ios_scan_end(t0 + 65, "background")) return fail("end failed");
         if (sqw_ios_scan_file()[0] != 0) return fail("active file reported after end");
         if (sqw_ios_scan_end(t0 + 66, "background")) return fail("second end was accepted");
@@ -647,6 +712,28 @@ int main(int argc, char** argv) {
         row = rowWith(s, ",AA:BB:CC:DD:EE:01,");
         if (row.empty() || field(row, 11) != "Bad.Name.X") {
             return fail("comma or line break was not replaced with a dot");
+        }
+        // Wi-Fi table: two rows after the Bluetooth rows, first session times.
+        if (!contains(s, "# wifi_devices,2\n")) return fail("ended session wifi count wrong");
+        std::string wrow = rowWith(s, "192.168.1.10,Flock Camera net,");
+        if (wrow.empty() || field(wrow, 0) != "192.168.1.10" || field(wrow, 1) != "Flock Camera net" ||
+            field(wrow, 2) != "Camera" || field(wrow, 3) != "FLOCK" || field(wrow, 4) != "Flock-Cam" ||
+            field(wrow, 5) != "HIGH CONF" || field(wrow, 6) != "FLOCK CAMERA" || field(wrow, 7) != "" ||
+            field(wrow, 8) != "UPnP;HTTP:80;RTSP:554" || field(wrow, 9) != "HTTP title: Flock Camera" ||
+            field(wrow, 10) != "2026-12-23T22:40:02Z" || field(wrow, 11) != "2026-12-23T22:40:06Z") {
+            std::fprintf(stderr, "scan log wifi row wrong: %s\n", wrow.c_str());
+            return 1;
+        }
+        wrow = rowWith(s, "192.168.1.1,");
+        if (wrow.empty() || field(wrow, 0) != "192.168.1.1" || field(wrow, 1) != "Router. Inc..Model" ||
+            field(wrow, 2) != "Router" || field(wrow, 3) != "" || field(wrow, 7) != "WAX610" ||
+            field(wrow, 8) != "UPnP;HTTP:80" || field(wrow, 9) != "UPnP: InternetGatewayDevice" ||
+            field(wrow, 10) != "2026-12-23T22:40:06Z" || field(wrow, 11) != "2026-12-23T22:40:06Z") {
+            std::fprintf(stderr, "scan log wifi router row wrong: %s\n", wrow.c_str());
+            return 1;
+        }
+        if (sqw_ios_scan_wifi(t0 + 70, "192.168.1.99", "Late", "Device", "", "", "", "", "", "", "") != 0) {
+            return fail("wifi note accepted with no session");
         }
 
         // A second session is a second file; the first file is left as it was.

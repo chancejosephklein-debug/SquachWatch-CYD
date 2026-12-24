@@ -85,13 +85,51 @@ struct ScanDevice: Identifiable, Equatable {
     }
 }
 
-// One scan session: a header (start, end, counts) and the devices it heard.
+// One device the Wi-Fi scan found on the network the phone was joined to,
+// read from the wifi_* table at the end of a scan session file.
+struct ScanWifiDevice: Identifiable, Equatable {
+    let address: String
+    let name: String
+    let kind: String
+    let type: String
+    let vendor: String
+    let conf: String
+    let heading: String
+    let model: String
+    let services: String
+    let evidence: String
+    let firstSeen: Date?
+    let lastSeen: Date?
+
+    var id: String { address }
+    var flagged: Bool { !type.isEmpty }
+    var displayName: String { name.isEmpty ? address : name }
+    var serviceList: [String] {
+        services.isEmpty ? [] : services.split(separator: ";").map(String.init)
+    }
+
+    // "FLOCK Flock-Cam · RTSP:554 · HTTP:80" or "Router · HTTP:80 · UPnP".
+    var summaryLine: String {
+        var parts: [String] = []
+        if !type.isEmpty {
+            parts.append(vendor.isEmpty || vendor == type ? type : "\(type) \(vendor)")
+        } else if !kind.isEmpty {
+            parts.append(kind)
+        }
+        parts.append(contentsOf: serviceList)
+        return parts.joined(separator: " · ")
+    }
+}
+
+// One scan session: a header (start, end, counts), the Bluetooth devices it
+// heard and the Wi-Fi devices found on the joined network.
 // Read from one scan-*.csv file in Documents/SquachWatch-Logs/Scans.
 struct ScanSession: Identifiable, Equatable {
     let url: URL
     let name: String
     let header: [String: String]
     let devices: [ScanDevice]
+    let wifi: [ScanWifiDevice]
     let live: Bool          // this is the session the scanner is writing now
     let modified: Date
 
@@ -106,6 +144,8 @@ struct ScanSession: Identifiable, Equatable {
         Int(header["adverts"] ?? "") ?? devices.reduce(0) { $0 + $1.adverts }
     }
     var matchedCount: Int { devices.filter { $0.isMatch }.count }
+    var wifiCount: Int { wifi.count }
+    var wifiFlaggedCount: Int { wifi.filter { $0.flagged }.count }
 
     var durationSeconds: Int {
         guard let started = started else { return 0 }
@@ -299,7 +339,9 @@ final class ScanLogStore: ObservableObject {
     static func parse(_ text: String, url: URL, name: String, live: Bool, modified: Date) -> ScanSession {
         var header: [String: String] = [:]
         var devices: [ScanDevice] = []
+        var wifi: [ScanWifiDevice] = []
         var sawColumns = false
+        var inWifi = false
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
         for (offset, rawLine) in lines.enumerated() {
             let line = String(rawLine)
@@ -311,6 +353,33 @@ final class ScanLogStore: ObservableObject {
                     let value = String(body[body.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
                     header[key] = value
                 }
+                continue
+            }
+            // The Wi-Fi table follows the Bluetooth rows under its own column
+            // header; older files have none.
+            if line.hasPrefix("wifi_address,") {
+                inWifi = true
+                continue
+            }
+            if inWifi {
+                let fields = line
+                    .split(separator: ",", omittingEmptySubsequences: false)
+                    .map(String.init)
+                guard fields.count >= 12 else { continue }
+                wifi.append(ScanWifiDevice(
+                    address: fields[0],
+                    name: fields[1],
+                    kind: fields[2],
+                    type: fields[3],
+                    vendor: fields[4],
+                    conf: fields[5],
+                    heading: fields[6],
+                    model: fields[7],
+                    services: fields[8],
+                    evidence: fields[9],
+                    firstSeen: parseISO(fields[10]),
+                    lastSeen: parseISO(fields[11])
+                ))
                 continue
             }
             if !sawColumns {
@@ -367,6 +436,7 @@ final class ScanLogStore: ObservableObject {
             name: name,
             header: header,
             devices: devices,
+            wifi: wifi,
             live: live && header["ended"] == nil,
             modified: modified
         )

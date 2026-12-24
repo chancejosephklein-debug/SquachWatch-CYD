@@ -29,7 +29,7 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Squatcher uses your location to add coordinates to detection logs and alert cards.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Squatcher looks for devices that answer on your local network, to show what is nearby on the same Wi-Fi.</string>
+    <string>Squatcher scans the Wi-Fi network this iPhone is joined to (its router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports) and looks for devices that answer on your local network.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_googlecast._tcp</string>
