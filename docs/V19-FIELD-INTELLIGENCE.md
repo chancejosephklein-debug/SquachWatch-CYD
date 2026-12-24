@@ -145,27 +145,66 @@ Rebuilt in `refreshOnQueue()` from production BLE and Wi-Fi host rows with a non
 - Re-sign: a free Apple ID provisioning profile expires 7 days after install. The app reads the real expiry from `embedded.mobileprovision` and shows it on Watch, Radar (Pre-drive check) and Diagnostics. Install the current IPA again with Sideloadly before that date.
 - Workflow changes: `ios-unsigned.yml` now runs the Core logic tests before the build, captures `build.log`, uploads it with `if: always()`, and fails on test or build errors.
 
-## 10. Release record
+## 10. Engineering review pass (after the audit)
 
-- Source: commit `9630768` (v19). CI run `51676709437` on `macos-15` succeeded:
+Fixes made in the review of the overhaul (commits `0b7f285`, `69e3d8d`, `9aad2b1`):
+
+- `ObservationStore.captureBle` queues a BLE row only when at least one new
+  advert arrived since the last 2 s tick; a paused scan no longer rewrites the
+  same rows. Per-device advert counters are kept across scan sessions, so a new
+  session row counts only the adverts heard after the scan restarted.
+- Test rows are left out of store field counts (`bleGroups`, `matches`,
+  `todayAdverts`, `todayGroups`, `todayMatches`) and of every summary/report
+  count (`origin = 'production'`). `stats.observations` and `stats.testRows`
+  still count every row so the Diagnostics sheet can show and remove them.
+- The Siren callout, Known-spot reminder and Tracked-device lost alarm switches
+  now gate the alert itself, so an alert that is switched off does not add a
+  history row either. The Spoken alerts switch still only gates the voice.
+- `DeviceDetailView` observes the history store directly (non-optional store)
+  and reloads its history when the store publishes new statistics every 10 s;
+  the empty-history text is accurate. Signals and Log no longer observe the
+  store because they only pass it on, so their lists do not redraw every 10 s.
+- Radar's recent siren rows are labelled CLASSIFIED TONE (heuristic), not
+  CONFIRMED TONE. The Tester demo note describes the explicit test row.
+- The Area report is the only report that carries area counts.
+
+Known remaining limits found in the review (not fixed; documented):
+
+- Store SQL is not covered by the CI Core tests (they compile only Core files
+  without SQLite); it has been checked by inspection, not by an executed test.
+- Summary totals attribute a BLE row's whole session advert count to the
+  period that holds its last advert (a session that crosses midnight).
+- Relationship outcomes (likely / possible / unrelated / insufficient) run in
+  the Core tests and Diagnostics only; the device card shows the advert-shape
+  clue as a count, with no manual separation control.
+- Detection matching is still the firmware table matcher; the catalog and the
+  score are explanations, not a new matching pipeline.
+- `.location` and `.system` observation kinds exist in the model but nothing
+  writes them. No map screen, quiet hours, session comparison UI, history
+  pagination, per-kind location retention or PDF export.
+
+## 11. Release record
+
+- Source: commit `9aad2b1` (v19). CI run `51683886933` on `macos-15` succeeded:
   Core tests 126 passed, 0 failed; unsigned IPA built and uploaded.
-- IPA: 7,689,965 bytes, md5 `ed3524cb63d6785f27442a07b2e964b0`
-  (`.live/Squatcher-v19.ipa`).
+- IPA: 7,695,429 bytes, md5 `b45d425c1a3b4ef7e857165bba63cdf8`
+  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190), symbol checks passed.
 - Install and live checks: **not done** for v19. The iPhone was not connected
-  over USB or Wi-Fi when the build finished, so the phone still has v18
+  over USB or Wi-Fi during the build, so the phone still has v18
   (`1a423e5`). Steps when the phone is connected: keep it on the Home screen,
   run `.live/start_v17.ps1`, read `Get-Process sideloadly | Select Id,
   MainWindowHandle`, put those in `PROC`/`HWND` of `.live/install_v18.py`, run
   `python .live/install_v18.py`, then check the Watch field status panel,
   Signals sort and device detail, Radar sensitivity and events, Log > Report
-  kinds and JSON, Diagnostics self-tests and test-row removal.
-- Earlier v19 build attempts and what they fixed:
-  - run `51671917728` (commit `44c0918`): Core test compile failed, fixture
-    names shadowed functions in `SirenSelfTest.runAll()`.
-  - run `51673639088` (commit `911bd4c`): compile failed, argument order in a
-    test `ObservationRecord`.
-  - run `51676312153` (commit `ee33090`): 125 passed, 1 failed; Wi-Fi host
-    profile key is `wifi_host:<ip>`, test expected `wifi:<ip>`.
-  - run `51676709437` (commit `9630768`): success.
-  - runs `51669802339`, `51674011638` were cancelled in the runner queue before
-    they started and were dispatched again.
+  kinds and JSON, Diagnostics self-tests and test-row removal, and that v18
+  features still work (scan, CSV logs, alerts, battery guard, full screen).
+- Earlier v19 build attempts:
+  - `44c0918` run `51671917728`: Core test compile failed (fixture names
+    shadowed functions in `SirenSelfTest.runAll()`).
+  - `911bd4c` run `51673639088`: compile failed (argument order in a test).
+  - `ee33090` run `51676312153`: 125 passed, 1 failed (Wi-Fi host profile key).
+  - `9630768` run `51676709437`: success; superseded by the review fixes.
+  - `24cbdcf` run `51681758675`: success; superseded by the review fixes.
+  - `9aad2b1` run `51683886933`: success (final build).
+  - Runs `51669802339`, `51674011638`, `51679642563`, `51681758675` (before
+    its start) were cancelled in the runner queue and dispatched again.
