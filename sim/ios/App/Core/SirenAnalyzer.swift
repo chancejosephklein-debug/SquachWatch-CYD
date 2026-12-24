@@ -304,8 +304,8 @@ enum SirenSelfTest {
     static func runAll() -> [CoreTestResult] {
         var out: [CoreTestResult] = []
 
-        let wail = decide(wail())
-        out.append(CoreTestResult(name: "Wail sweep", passed: wail.active && wail.pattern == "Wail", detail: "\(wail.pattern.isEmpty ? "none" : wail.pattern) · \(Int((wail.confidence * 100).rounded()))% · \(wail.quality.label)"))
+        let wailDec = decide(wail())
+        out.append(CoreTestResult(name: "Wail sweep", passed: wailDec.active && wailDec.pattern == "Wail", detail: "\(wailDec.pattern.isEmpty ? "none" : wailDec.pattern) · \(Int((wailDec.confidence * 100).rounded()))% · \(wailDec.quality.label)"))
 
         let wailQuiet = decide(wail(db: -52, tonal: 10.5))
         out.append(CoreTestResult(name: "Wail at -52 dBFS", passed: wailQuiet.active && wailQuiet.pattern == "Wail", detail: wailQuiet.active ? wailQuiet.pattern : "not detected"))
@@ -313,26 +313,26 @@ enum SirenSelfTest {
         let wailTooQuiet = decide(wail(db: -60, tonal: 12))
         out.append(CoreTestResult(name: "Reject -60 dBFS tone", passed: !wailTooQuiet.active, detail: wailTooQuiet.active ? "false detect" : "rejected"))
 
-        let yelp = decide(yelp())
-        out.append(CoreTestResult(name: "Yelp sweep", passed: yelp.active && yelp.pattern == "Yelp", detail: "\(yelp.pattern.isEmpty ? "none" : yelp.pattern) · \(Int((yelp.confidence * 100).rounded()))%"))
+        let yelpDec = decide(yelp())
+        out.append(CoreTestResult(name: "Yelp sweep", passed: yelpDec.active && yelpDec.pattern == "Yelp", detail: "\(yelpDec.pattern.isEmpty ? "none" : yelpDec.pattern) · \(Int((yelpDec.confidence * 100).rounded()))%"))
 
         let yelpQuiet = decide(yelp(db: -52, tonal: 10.5))
         out.append(CoreTestResult(name: "Yelp at -52 dBFS", passed: yelpQuiet.active && yelpQuiet.pattern == "Yelp", detail: yelpQuiet.active ? yelpQuiet.pattern : "not detected"))
 
-        let hilo = decide(hilo())
-        out.append(CoreTestResult(name: "Hi-lo two-tone", passed: hilo.active && hilo.pattern == "Hi-lo", detail: "\(hilo.pattern.isEmpty ? "none" : hilo.pattern) · dwell \(Int((hilo.dwell * 100).rounded()))%"))
+        let hiloDec = decide(hilo())
+        out.append(CoreTestResult(name: "Hi-lo two-tone", passed: hiloDec.active && hiloDec.pattern == "Hi-lo", detail: "\(hiloDec.pattern.isEmpty ? "none" : hiloDec.pattern) · dwell \(Int((hiloDec.dwell * 100).rounded()))%"))
 
         let hiloQuiet = decide(hilo(db: -50, tonal: 10.5))
         out.append(CoreTestResult(name: "Hi-lo at -50 dBFS", passed: hiloQuiet.active && hiloQuiet.pattern == "Hi-lo", detail: hiloQuiet.active ? hiloQuiet.pattern : "not detected"))
 
-        let noise = decide(noise())
-        out.append(CoreTestResult(name: "Reject broadband noise", passed: !noise.active, detail: noise.active ? "false detect" : "rejected"))
+        let noiseDec = decide(noise())
+        out.append(CoreTestResult(name: "Reject broadband noise", passed: !noiseDec.active, detail: noiseDec.active ? "false detect" : "rejected"))
 
-        let steady = decide(steady())
-        out.append(CoreTestResult(name: "Reject steady tone", passed: !steady.active, detail: steady.active ? "false detect" : "rejected"))
+        let steadyDec = decide(steady())
+        out.append(CoreTestResult(name: "Reject steady tone", passed: !steadyDec.active, detail: steadyDec.active ? "false detect" : "rejected"))
 
-        let strong = wail.confidence >= 0.72 && wail.quality == .strong
-        out.append(CoreTestResult(name: "Strong confidence quality", passed: strong, detail: "\(wail.quality.label) at \(Int((wail.confidence * 100).rounded()))%"))
+        let strong = wailDec.confidence >= 0.72 && wailDec.quality == .strong
+        out.append(CoreTestResult(name: "Strong confidence quality", passed: strong, detail: "\(wailDec.quality.label) at \(Int((wailDec.confidence * 100).rounded()))%"))
 
         let highOnly = decide(wail(db: -59.5, tonal: 8.0), sensitivity: .high)
         let normalMiss = !decide(wail(db: -59.5, tonal: 8.0), sensitivity: .normal).active

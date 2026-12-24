@@ -893,7 +893,19 @@ final class ObservationStore: ObservableObject {
                     if line.isEmpty || line.hasPrefix("#") { continue }
                     let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
                     if fields.count < 7 || fields[0].lowercased() == "when" { continue }
-                    let when = iso.date(from: fields[0]) ?? Date(timeIntervalSince1970: 0)
+                    // Rows carry an ISO UTC time when the clock was set, or a
+                    // millisecond counter when it was not. Skip rows whose
+                    // time cannot be read instead of storing them at 1970.
+                    let when: Date
+                    if let parsed = iso.date(from: fields[0]) {
+                        when = parsed
+                    } else if let ms = Double(fields[0]), ms > 1_000_000_000_000 {
+                        when = Date(timeIntervalSince1970: ms / 1000)
+                    } else if let seconds = Double(fields[0]), seconds > 1_000_000_000 {
+                        when = Date(timeIntervalSince1970: seconds)
+                    } else {
+                        continue
+                    }
                     let type = fields[1].trimmingCharacters(in: .whitespaces)
                     let rssi = Int(fields[2]) ?? 0
                     let vendor = fields[5]
@@ -942,7 +954,7 @@ final class ObservationStore: ObservableObject {
                     if line.isEmpty || line.hasPrefix("start_utc") { continue }
                     let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
                     if fields.count < 6 { continue }
-                    let start = iso.date(from: fields[0]) ?? Date(timeIntervalSince1970: 0)
+                    guard let start = iso.date(from: fields[0]) else { continue }
                     let end = iso.date(from: fields[1]) ?? start
                     let duration = Double(fields[2]) ?? 0
                     let pattern = fields[3]
