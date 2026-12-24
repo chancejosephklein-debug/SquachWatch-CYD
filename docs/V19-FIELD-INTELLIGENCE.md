@@ -147,7 +147,7 @@ Rebuilt in `refreshOnQueue()` from production BLE and Wi-Fi host rows with a non
 
 ## 10. Engineering review pass (after the audit)
 
-Fixes made in the review of the overhaul (commits `0b7f285`, `69e3d8d`, `9aad2b1`):
+Fixes made in the review of the overhaul (commits `0b7f285`, `69e3d8d`, `9aad2b1`, `db62704`):
 
 - `ObservationStore.captureBle` queues a BLE row only when at least one new
   advert arrived since the last 2 s tick; a paused scan no longer rewrites the
@@ -190,10 +190,13 @@ Known remaining limits found in the review (not fixed; documented):
 
 ## 11. Release record
 
-- Source: commit `9aad2b1` (v19). CI run `51683886933` on `macos-15` succeeded:
-  Core tests 126 passed, 0 failed; unsigned IPA built and uploaded.
-- IPA: 7,695,429 bytes, md5 `b45d425c1a3b4ef7e857165bba63cdf8`
-  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190), symbol checks passed.
+- Source: commit `db62704` (v19). CI run `51686755346` on `macos-15` succeeded:
+  Core tests 126 passed, 0 failed; unsigned IPA built and uploaded. A docs-only
+  commit on top adds this release record.
+- IPA: 7,695,776 bytes, md5 `7eddb383f34bdb3e87d6c2fb712165ec`
+  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190); v19 strings
+  (`intelligence.sqlite`, `alert-history.json`, `Reporting center`,
+  `Remove test rows`) and the engine symbols are in the binary.
 - Install and live checks: **not done** for v19. The iPhone was not connected
   over USB or Wi-Fi during the build, so the phone still has v18
   (`1a423e5`). Steps when the phone is connected: keep it on the Home screen,
@@ -210,6 +213,8 @@ Known remaining limits found in the review (not fixed; documented):
   - `ee33090` run `51676312153`: 125 passed, 1 failed (Wi-Fi host profile key).
   - `9630768` run `51676709437`: success; superseded by the review fixes.
   - `24cbdcf` run `51681758675`: success; superseded by the review fixes.
-  - `9aad2b1` run `51683886933`: success (final build).
+  - `9aad2b1` run `51683886933`: success; superseded by the audit follow-up.
+  - `db62704` run `51686755346`: success (final build).
   - Runs `51669802339`, `51674011638`, `51679642563`, `51681758675` (before
-    its start) were cancelled in the runner queue and dispatched again.
+    its start), `51683869406` and `51686747649` (duplicate dispatches) were
+    cancelled in the runner queue and dispatched again.
