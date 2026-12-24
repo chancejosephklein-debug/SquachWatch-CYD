@@ -193,7 +193,7 @@ struct RadarTab: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 6)
-                            Text("CONFIRMED TONE")
+                            Text("CLASSIFIED TONE")
                                 .font(.system(size: 9, weight: .heavy))
                                 .tracking(0.3)
                                 .foregroundColor(Theme.coral)

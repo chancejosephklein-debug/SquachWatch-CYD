@@ -216,8 +216,10 @@ final class ObservationStore: ObservableObject {
             let prev = lastAdverts[device.id] ?? 0
             let delta = device.adverts >= prev ? device.adverts - prev : device.adverts
             lastAdverts[device.id] = device.adverts
-            let total = (liveTotals[device.id] ?? 0) + max(0, delta)
-            if total <= 0 { continue }
+            // Write only when new adverts arrived since the last tick. Without
+            // this, a paused scan would rewrite the same row every 2 seconds.
+            if delta <= 0 { continue }
+            let total = (liveTotals[device.id] ?? 0) + delta
             liveTotals[device.id] = total
             let factors = ClassificationScorer.factors(
                 mfgId: device.mfgId,
@@ -799,15 +801,15 @@ final class ObservationStore: ObservableObject {
         s.observations = queryInt("SELECT COUNT(*) FROM observations;")
         s.profiles = queryInt("SELECT COUNT(*) FROM profiles;")
         let keyExpr = "CASE WHEN device_key <> '' THEN 'd' || device_key WHEN fingerprint <> '' THEN 'f' || fingerprint ELSE NULL END"
-        s.bleGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble';")
-        s.matches = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
+        s.bleGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND origin = 'production';")
+        s.matches = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND origin = 'production' AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
         s.wifiHosts = queryInt("SELECT COUNT(DISTINCT device_key) FROM observations WHERE kind = 'wifi_host';")
         s.sirenEvents = queryInt("SELECT COUNT(*) FROM observations WHERE kind = 'siren';")
         s.testRows = queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'test';")
         let dayStart = Int64(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
-        s.todayAdverts = queryInt("SELECT COALESCE(SUM(count), 0) FROM observations WHERE kind = 'ble' AND last_ts >= \(dayStart);")
-        s.todayGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND last_ts >= \(dayStart);")
-        s.todayMatches = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND last_ts >= \(dayStart) AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
+        s.todayAdverts = queryInt("SELECT COALESCE(SUM(count), 0) FROM observations WHERE kind = 'ble' AND origin = 'production' AND last_ts >= \(dayStart);")
+        s.todayGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND origin = 'production' AND last_ts >= \(dayStart);")
+        s.todayMatches = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND origin = 'production' AND last_ts >= \(dayStart) AND sig_type <> '' AND conf_level NOT IN ('', 'unknown');")
         if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
            let size = (attrs[.size] as? NSNumber)?.intValue {
             s.databaseBytes = size
@@ -856,7 +858,7 @@ final class ObservationStore: ObservableObject {
         let a = bounds.start.timeIntervalSince1970
         let b = bounds.end.timeIntervalSince1970
         let keyExpr = "CASE WHEN device_key <> '' THEN 'd' || device_key WHEN fingerprint <> '' THEN 'f' || fingerprint ELSE id END"
-        let range = "last_ts >= \(a) AND last_ts <= \(b)"
+        let range = "origin = 'production' AND last_ts >= \(a) AND last_ts <= \(b)"
         s.adverts = queryInt("SELECT COALESCE(SUM(count), 0) FROM observations WHERE kind = 'ble' AND \(range);")
         if let stmt = prepare("SELECT \(keyExpr), MAX(CASE WHEN sig_type <> '' AND conf_level NOT IN ('', 'unknown') THEN sig_type END) FROM observations WHERE kind = 'ble' AND \(range) GROUP BY 1;") {
             defer { sqlite3_finalize(stmt) }
@@ -870,7 +872,7 @@ final class ObservationStore: ObservableObject {
                 }
             }
         }
-        if let stmt = prepare("SELECT DISTINCT \(keyExpr) FROM observations WHERE kind = 'ble' AND first_ts < \(a);") {
+        if let stmt = prepare("SELECT DISTINCT \(keyExpr) FROM observations WHERE kind = 'ble' AND origin = 'production' AND first_ts < \(a);") {
             defer { sqlite3_finalize(stmt) }
             while sqlite3_step(stmt) == SQLITE_ROW {
                 s.previousKeys.append(colText(stmt, 0))

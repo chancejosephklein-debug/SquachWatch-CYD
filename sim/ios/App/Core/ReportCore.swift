@@ -68,7 +68,7 @@ struct ReportDocument: Equatable {
         "Joined-network results cover only the Wi-Fi network this iPhone is joined to.",
         "Siren classification is a loudness-and-tone heuristic; direction and distance are not measured.",
         "Signal strength is not converted to distance.",
-        "Test-origin rows are marked as test data and are kept out of field profiles.",
+        "Test-origin rows are marked as test data and are kept out of field profiles and report counts.",
     ]
 
     static func iso(_ date: Date) -> String {

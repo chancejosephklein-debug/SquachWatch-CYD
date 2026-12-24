@@ -188,7 +188,7 @@ struct DeviceDetailView: View {
                         historyRow("Possibly related", "No other stored address carries this advert shape yet.")
                     }
                 } else {
-                    Text("History is still collecting for this private address. Squatcher saves it every 2 seconds while the app is open.")
+                    Text("No stored history for this private address yet. Squatcher saves nearby devices while Bluetooth is on and the app is open.")
                         .font(.footnote)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -387,6 +387,9 @@ struct DeviceDetailView: View {
             }
         }
         .task(id: device.id) { loadHistory() }
+        // The store publishes fresh statistics every 10 seconds, so an open
+        // card picks up new stored rows without being reopened.
+        .onChange(of: store?.stats) { _ in loadHistory() }
         .preferredColorScheme(.dark)
     }
 }

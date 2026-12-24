@@ -74,7 +74,7 @@ enum ReportCenter {
         }
         group.notify(queue: .main) {
             var cur = current ?? AnalysisStats(periodStart: now, periodEnd: now)
-            cur.areaSightings = (kind == .area) ? extras.areaTotal : extras.areaToday
+            cur.areaSightings = (kind == .area) ? extras.areaTotal : 0
             let comparison = previous.map { AnalysisEngine.compare(current: cur, previous: $0) }
             let summary = SummaryEngine.summary(cur, periodAdverb: window.adverb, comparison: comparison)
             var sections: [ReportDocument.Section] = []

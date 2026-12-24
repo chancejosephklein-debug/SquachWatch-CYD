@@ -401,7 +401,7 @@ struct TesterTab: View {
                 RowDivider()
                 triggerButton
             }
-            NoteText("Fakes a detection without a nearby device. It writes a firmware log row and vibrates like a real alert; rows written in the next 30 seconds are marked as test data in the history store.")
+            NoteText("Fakes a detection without a nearby device. It writes a firmware log row and vibrates like a real alert, and adds one test row to the history store. Test rows stay out of field profiles and report counts; Remove deletes them.")
         }
     }
 

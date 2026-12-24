@@ -236,9 +236,9 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     // SirenDetector found a siren tone.
     func sirenDetected(pattern: String, level: Double) {
+        guard AlertCenter.bool(FieldKeys.sirenCallout, default: true) else { return }
         let loud = level > -16 ? "Close" : (level > -28 ? "Near" : "Far")
         log(category: "siren", priority: 2, message: "Siren detected · \(pattern)", detail: "Level \(Int(level.rounded())) dBFS · \(loud) (loudness only)")
-        guard AlertCenter.bool(FieldKeys.sirenCallout, default: true) else { return }
         impact.impactOccurred()
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Siren detected. \(pattern). \(loud).")
@@ -258,8 +258,8 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let meters = distance < 1000
             ? "\(Int(distance.rounded())) meters"
             : String(format: "%.1f km", distance / 1000)
-        log(category: "area", priority: 1, message: "Known \(type) · \(meters)", detail: name.isEmpty ? "Saved area sighting" : "Saved sighting \(name)")
         guard AlertCenter.bool(FieldKeys.knownSpot, default: true) else { return }
+        log(category: "area", priority: 1, message: "Known \(type) · \(meters)", detail: name.isEmpty ? "Saved area sighting" : "Saved sighting \(name)")
         notify.notificationOccurred(.warning)
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Known \(type) ahead, \(meters).")
@@ -277,9 +277,9 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     // The tracked device has not been heard for 50 seconds.
     func trackedLost(name: String) {
+        guard AlertCenter.bool(FieldKeys.trackLost, default: true) else { return }
         let label = name.isEmpty ? "Tracked device" : name
         log(category: "tracker", priority: 1, message: "\(label) is out of range", detail: "Not heard for 50 seconds")
-        guard AlertCenter.bool(FieldKeys.trackLost, default: true) else { return }
         notify.notificationOccurred(.warning)
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Tracked device lost. \(label).")
