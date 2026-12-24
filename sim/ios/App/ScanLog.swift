@@ -239,7 +239,8 @@ struct ScanSession: Identifiable, Equatable {
 // sqw_ios_scan_file().
 final class ScanLogStore: ObservableObject {
     @Published private(set) var sessions: [ScanSession] = []
-    private var activePath: String = ""
+    // Path of the scan file being written now ("" when no scan is active).
+    private(set) var activePath: String = ""
 
     private let folder: URL
     private var parsed: [String: (signature: String, session: ScanSession)] = [:]

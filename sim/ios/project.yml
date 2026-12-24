@@ -27,6 +27,10 @@ targets:
       - path: App/LookTab.swift
       - path: App/TesterTab.swift
       - path: App/SignalsTab.swift
+      - path: App/RadarTab.swift
+      - path: App/Field.swift
+      - path: App/SirenDetector.swift
+      - path: App/DriveReport.swift
       - path: App/Theme.swift
       - path: App/EngineCanvas.swift
       - path: App/DetectionLog.swift

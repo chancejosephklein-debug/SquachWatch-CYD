@@ -282,6 +282,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // SKIMMER...) is heard with a position fix, for the area list. At most one
     // call per device every 2.5 s.
     var onFlagged: ((BleDevice, (lat: Double, lon: Double, acc: Double)) -> Void)?
+    // Called on the main thread when a device matches the firmware tables (at
+    // most once per device every 2.5 s), so the next alert can be spoken.
+    var onMatch: ((BleMatch, BleDevice) -> Void)?
 
     private var central: CBCentralManager!
     private var pausedByUser = false
@@ -298,6 +301,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // Last time each matched device was passed to onFlagged, so a device that
     // advertises many times a second notes its area sighting only now and then.
     private var lastFlaggedNote: [String: Date] = [:]
+    private var lastMatchNote: [String: Date] = [:]
 
     override init() {
         super.init()
@@ -345,6 +349,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         deviceTable = live
         advertCache = advertCache.filter { live[$0.key] != nil }
         lastFlaggedNote = lastFlaggedNote.filter { live[$0.key] != nil }
+        lastMatchNote = lastMatchNote.filter { live[$0.key] != nil }
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
         var byId: [String: BleDevice] = [:]
         for device in sorted { byId[device.id] = device }
@@ -552,6 +557,16 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         }
         deviceTable[id] = device
 
+        // A match tells the field callouts what was heard, so the alert
+        // screen that follows can be read out loud.
+        if let match = device.match {
+            let last = lastMatchNote[id] ?? .distantPast
+            if now.timeIntervalSince(last) >= 2.5 {
+                lastMatchNote[id] = now
+                onMatch?(match, device)
+            }
+        }
+
         // Every advert goes into the open scan session file, matched or not,
         // with the phone's position when there is a fix.
         let fix = fixProvider?()
@@ -565,6 +580,9 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
                 onFlagged?(device, fix)
             }
         }
+        // Light scan files (Radar tab / Report storage): names, types, signal
+        // and positions stay; the payload hex is left out to keep files small.
+        let light = UserDefaults.standard.bool(forKey: FieldKeys.lightLog)
         payload.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return }
             _ = sqw_ios_scan_note(
@@ -575,8 +593,11 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
                 device.match?.conf ?? "", device.match?.title ?? "",
                 device.hint, info.kindCategory,
                 connectable ? 1 : 0, Int32(tx),
-                info.mfgId, info.mfgName, detail.mfgHex, detail.services, detail.serviceData,
-                base, Int32(buf.count),
+                info.mfgId, info.mfgName,
+                light ? "" : detail.mfgHex,
+                light ? "" : detail.services,
+                light ? "" : detail.serviceData,
+                base, light ? 0 : Int32(buf.count),
                 fix?.lat ?? 0, fix?.lon ?? 0, fix?.acc ?? 0
             )
         }

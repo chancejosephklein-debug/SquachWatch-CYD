@@ -3,7 +3,7 @@ import UIKit
 
 // The long-lived app objects, created once and handed to the tab views. It
 // publishes nothing itself: each tab watches only the stores it shows, so a
-// change in one store does not redraw the other four tabs.
+// change in one store does not redraw the other tabs.
 final class AppModel: ObservableObject {
     let engine: EngineController
     let ble: BleManager
@@ -11,6 +11,10 @@ final class AppModel: ObservableObject {
     let localNet: LocalNetworkManager
     let wifiLan: WifiLanScanner
     let area: AreaSightingsStore
+    let alert: AlertCenter
+    let siren: SirenDetector
+    let sirenLog: SirenLogStore
+    let monitor: FieldMonitor
 
     init() {
         let engine = EngineController()
@@ -37,6 +41,26 @@ final class AppModel: ObservableObject {
         wifiLan.onDevices = { [weak engine] devices in
             for device in devices { engine?.noteWifiScan(device) }
         }
+        // Field tools: spoken callouts and banners, the siren listener and the
+        // monitor that runs the battery guard, tracked-device lost alarm and
+        // known-spot reminder.
+        let alert = AlertCenter()
+        let siren = SirenDetector()
+        let sirenLog = SirenLogStore()
+        alert.siren = siren
+        ble.onMatch = { match, device in
+            alert.noteMatch(type: match.type, name: device.name, title: match.title, rssi: device.rssi)
+        }
+        engine.onScreenChange = { state in
+            alert.engineScreen(state)
+        }
+        siren.fixProvider = { location.scanFix }
+        siren.onDetected = { pattern, level in
+            alert.sirenDetected(pattern: pattern, level: level)
+        }
+        siren.onEnded = { event in
+            sirenLog.record(event)
+        }
         // The old WiGLE lookup is gone: drop the key it stored.
         UserDefaults.standard.removeObject(forKey: "wigleName")
         UserDefaults.standard.removeObject(forKey: "wigleToken")
@@ -47,12 +71,20 @@ final class AppModel: ObservableObject {
         self.localNet = LocalNetworkManager()
         self.wifiLan = wifiLan
         self.area = area
+        self.alert = alert
+        self.siren = siren
+        self.sirenLog = sirenLog
+        self.monitor = FieldMonitor(ble: ble, location: location, area: area, wifi: wifiLan, alert: alert)
+        // Reads the install date the re-sign countdown uses.
+        _ = InstallInfo.daysLeft()
     }
 
     // Cold start or return from the app switcher (ContentView.onAppear).
     func start(active: Bool, background: Bool) {
         ble.handleScenePhase(active: active, background: background)
         if active { location.start() } else if background { location.stop() }
+        if background { siren.stop() }
+        monitor.start()
         syncWifiScan(appActive: active)
     }
 
@@ -64,6 +96,7 @@ final class AppModel: ObservableObject {
         if phase == .background {
             location.stop()
             area.saveNow()
+            siren.stop()
         } else if phase == .active {
             location.start()
         }
@@ -76,6 +109,8 @@ final class AppModel: ObservableObject {
     func stop() {
         ble.handleScenePhase(active: false, background: true)
         location.stop()
+        siren.stop()
+        monitor.stop()
     }
 
     // The Wi-Fi scan follows the Bluetooth scan (see WifiLanScanner.sync).

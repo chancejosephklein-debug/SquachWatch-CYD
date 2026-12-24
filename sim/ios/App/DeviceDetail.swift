@@ -160,11 +160,17 @@ struct DeviceDetailView: View {
 
                     Panel {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Signal, last few seconds")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundColor(Theme.textSecondary)
-                                .textCase(.uppercase)
-                                .tracking(0.6)
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("Signal, last few seconds")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundColor(Theme.textSecondary)
+                                    .textCase(.uppercase)
+                                    .tracking(0.6)
+                                Spacer(minLength: 6)
+                                Text(SignalTrend.text(device.signalHistory))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(SignalTrend.color(device.signalHistory))
+                            }
                             SignalHistoryGraph(samples: device.signalHistory)
                                 .frame(height: 74)
                             HStack {

@@ -50,6 +50,9 @@ final class EngineController: NSObject, ObservableObject {
     let characters: [String]
     let outfits: [String]
     let framePublisher = PassthroughSubject<EngineFrame, Never>()
+    // Called on the main thread when the firmware screen changes (the field
+    // callouts listen for ALERT / WATCH_ALERT here).
+    var onScreenChange: ((String) -> Void)?
     private(set) var currentFrame: EngineFrame?
     private let alertFeedback = UINotificationFeedbackGenerator()
     private let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
@@ -179,6 +182,7 @@ final class EngineController: NSObject, ObservableObject {
             if current == "ALERT" || current == "WATCH_ALERT" {
                 alertFeedback.notificationOccurred(.warning)
             }
+            onScreenChange?(current)
         }
     }
 

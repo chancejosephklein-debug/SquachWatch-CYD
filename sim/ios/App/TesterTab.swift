@@ -14,14 +14,16 @@ private struct CatalogGroup: Identifiable {
 struct TesterTab: View {
     @ObservedObject var engine: EngineController
     let onTriggered: () -> Void
+    let onClose: (() -> Void)?
     @AppStorage("demoProfile") private var selectedProfile: Int = -1
     @AppStorage("demoRssi") private var rssiText: String = "-50"
     @FocusState private var rssiFocused: Bool
     private let catalogGroups: [CatalogGroup]
 
-    init(engine: EngineController, onTriggered: @escaping () -> Void) {
+    init(engine: EngineController, onTriggered: @escaping () -> Void, onClose: (() -> Void)? = nil) {
         self.engine = engine
         self.onTriggered = onTriggered
+        self.onClose = onClose
         var order: [String] = []
         var byType: [String: [DemoProfile]] = [:]
         for profile in engine.catalog {
@@ -36,7 +38,14 @@ struct TesterTab: View {
 
     var body: some View {
         PageScroll {
-            PageHeader(title: "Tester", subtitle: "Fake a detection to test alerts and logs.")
+            PageHeader(title: "Tester", subtitle: "Fake a detection to test alerts and logs.") {
+                if let onClose = onClose {
+                    SmallButton(title: "Close", systemImage: "xmark", tint: Theme.mint) {
+                        onClose()
+                    }
+                    .accessibilityLabel("Close the Tester")
+                }
+            }
             Panel {
                 profileRow
                 RowDivider()

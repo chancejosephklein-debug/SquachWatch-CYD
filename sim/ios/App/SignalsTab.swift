@@ -19,6 +19,8 @@ struct SignalsTab: View {
     @ObservedObject private var wifiLan: WifiLanScanner
     @ObservedObject private var area: AreaSightingsStore
     @State private var bleCategory: DeviceCategory? = nil
+    @State private var bleQuery = ""
+    @State private var bleFlaggedOnly = false
     @State private var selectedDevice: DevicePick? = nil
     @State private var pickedWifi: WifiPick? = nil
 
@@ -147,8 +149,21 @@ struct SignalsTab: View {
     // MARK: Nearby BLE devices
 
     private var filteredDevices: [BleDevice] {
-        guard let category = bleCategory else { return ble.devices }
-        return ble.devices.filter { $0.category == category }
+        var list = ble.devices
+        if let category = bleCategory { list = list.filter { $0.category == category } }
+        if bleFlaggedOnly { list = list.filter { $0.match != nil } }
+        let query = bleQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        if !query.isEmpty {
+            list = list.filter { d in
+                d.name.lowercased().contains(query)
+                    || d.category.rawValue.lowercased().contains(query)
+                    || (d.match?.type.lowercased().contains(query) ?? false)
+                    || (d.match?.title.lowercased().contains(query) ?? false)
+                    || (d.match?.vendor.lowercased().contains(query) ?? false)
+                    || d.id.lowercased().contains(query)
+            }
+        }
+        return list
     }
 
     private var bleCategoryCounts: [DeviceCategory: Int] {
@@ -176,11 +191,12 @@ struct SignalsTab: View {
                     tint: Theme.sky
                 )
             } else {
+                nearbyFilterBar
                 HStack(alignment: .top, spacing: 10) {
                     categorySidebar
                     Panel {
                         if filteredDevices.isEmpty {
-                            Text("None of these in range right now.")
+                            Text(bleFlaggedOnly || !bleQuery.isEmpty ? "No devices match this filter right now." : "None of these in range right now.")
                                 .font(.footnote)
                                 .foregroundColor(Theme.textSecondary)
                                 .padding(Metrics.rowPadding)
@@ -201,6 +217,43 @@ struct SignalsTab: View {
         }
     }
 
+    // Search field and the Flagged chip above the nearby list.
+    private var nearbyFilterBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.textTertiary)
+                TextField("Search name, type or ID", text: $bleQuery)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                if !bleQuery.isEmpty {
+                    Button {
+                        bleQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(Theme.textTertiary)
+                    }
+                    .accessibilityLabel("Clear the search")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Theme.stroke, lineWidth: 1)
+            )
+            SelectChip(title: "Flagged", systemImage: "flag.fill", selected: bleFlaggedOnly) {
+                bleFlaggedOnly.toggle()
+            }
+            .accessibilityLabel("Show flagged devices only")
+        }
+    }
+
     // The tracked device at a glance, above the list: name, live signal and
     // whether it is strong enough to make the iPhone vibrate. Tap it for the
     // full device card. It also shows when the device is out of range.
@@ -213,7 +266,7 @@ struct SignalsTab: View {
         let subtitle: String
         let color: Color
         if let live = live {
-            subtitle = "\(live.rssi) dBm now · vibrates at \(threshold) dBm or stronger"
+            subtitle = "\(live.rssi) dBm now · \(SignalTrend.text(live.signalHistory)) · vibrates at \(threshold) dBm or stronger"
             color = live.rssi >= threshold ? Theme.mint : Theme.amber
         } else {
             subtitle = "Not heard in the last 45 seconds · vibrates at \(threshold) dBm or stronger"
@@ -469,7 +522,7 @@ struct SignalsTab: View {
                 DotRow(
                     color: wifiScanDot,
                     title: wifiLan.onWifi ? wifiLan.networkText : "Wi-Fi scan",
-                    subtitle: wifiLan.statusText,
+                    subtitle: wifiLan.isScanning && !wifiLan.progressText.isEmpty ? wifiLan.progressText : wifiLan.statusText,
                     digits: true
                 ) {
                     if wifiLan.isScanning {

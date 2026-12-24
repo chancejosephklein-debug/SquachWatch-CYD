@@ -69,7 +69,7 @@ struct WatchWifiCard: View {
         DotRow(
             color: dotColor,
             title: wifi.onWifi ? wifi.networkText : "Wi-Fi scan",
-            subtitle: wifi.statusText,
+            subtitle: wifi.isScanning && !wifi.progressText.isEmpty ? wifi.progressText : wifi.statusText,
             digits: true
         ) {
             if wifi.isScanning {

@@ -8,14 +8,23 @@ import SwiftUI
 struct LogTab: View {
     @StateObject private var log = DetectionLogStore()
     @StateObject private var scanLog = ScanLogStore()
+    @ObservedObject private var area: AreaSightingsStore
+    @ObservedObject private var siren: SirenLogStore
+    @ObservedObject private var wifi: WifiLanScanner
     @State private var logFilter: String? = nil
     @State private var logMode: LogMode = .detections
     @State private var pickedLog: LogPick? = nil
     @State private var pickedSession: ScanSession? = nil
 
+    init(model: AppModel) {
+        _area = ObservedObject(wrappedValue: model.area)
+        _siren = ObservedObject(wrappedValue: model.sirenLog)
+        _wifi = ObservedObject(wrappedValue: model.wifiLan)
+    }
+
     var body: some View {
         PageScroll {
-            PageHeader(title: "Log", subtitle: logMode == .detections ? logSubtitle : scanSubtitle) {
+            PageHeader(title: "Log", subtitle: logSubtitleText) {
                 if logMode == .detections, let url = log.fileURL {
                     ShareLink(item: url) {
                         Image(systemName: "square.and.arrow.up")
@@ -31,8 +40,10 @@ struct LogTab: View {
             logModeBar
             if logMode == .detections {
                 detectionsTab
-            } else {
+            } else if logMode == .scans {
                 scansTab
+            } else {
+                DriveReportView(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi)
             }
         }
         .refreshable {
@@ -83,6 +94,14 @@ struct LogTab: View {
             ) {
                 logMode = .scans
             }
+            logModeButton(
+                "Report",
+                systemImage: "doc.text.image",
+                count: nil,
+                selected: logMode == .report
+            ) {
+                logMode = .report
+            }
         }
         .padding(4)
         .background(Theme.panel, in: Capsule())
@@ -90,16 +109,19 @@ struct LogTab: View {
         .animation(.easeOut(duration: 0.16), value: logMode)
     }
 
-    private func logModeButton(_ title: String, systemImage: String, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func logModeButton(_ title: String, systemImage: String, count: Int?, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: systemImage)
                     .font(.caption.weight(.semibold))
                 Text(title)
                     .font(.caption.weight(.bold))
-                Text("\(count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .opacity(0.75)
+                    .lineLimit(1)
+                if let count = count {
+                    Text("\(count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .opacity(0.75)
+                }
             }
             .foregroundColor(selected ? Theme.onAccent : .white)
             .frame(maxWidth: .infinity)
@@ -108,7 +130,7 @@ struct LogTab: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PressButtonStyle(scale: 0.98))
-        .accessibilityLabel("\(title), \(count)")
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -284,6 +306,14 @@ struct LogTab: View {
         return "Wait for the next detection."
     }
 
+    private var logSubtitleText: String? {
+        switch logMode {
+        case .detections: return logSubtitle
+        case .scans: return scanSubtitle
+        case .report: return "Today's summary, export and scan storage"
+        }
+    }
+
     private var logSubtitle: String? {
         guard log.fileURL != nil else { return nil }
         let count = log.rowCount
@@ -320,4 +350,5 @@ private struct LogPick: Identifiable {
 private enum LogMode: Equatable {
     case detections
     case scans
+    case report
 }

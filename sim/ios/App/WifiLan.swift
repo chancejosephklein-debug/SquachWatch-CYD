@@ -109,6 +109,7 @@ final class WifiLanScanner: ObservableObject {
     @Published private(set) var onWifi = false
     @Published private(set) var networkText = "Not on Wi-Fi"
     @Published private(set) var statusText = "Wi-Fi scan has not run yet"
+    @Published private(set) var progressText = ""
     @Published private(set) var lastScan: Date?
 
     // Called on the main thread after every sweep with the current list, so the
@@ -124,11 +125,22 @@ final class WifiLanScanner: ObservableObject {
     private var autoOn = false          // queue only
     private var busy = false            // queue only
     private var rerun = false           // queue only
+    private var pendingFull = false     // queue only
+    private var lowPower = false        // queue only: battery guard pauses auto sweeps
+    private var tickCount = 0           // queue only
     private var seenAt: [String: Date] = [:]   // queue only: first time each address answered
+    // Hosts that answered on the joined network, and their last facts, so a
+    // quick sweep only re-checks them; a full sweep rediscovers the subnet.
+    private var knownHosts: Set<String> = []
+    private var cachedFacts: [String: WifiHostFacts] = [:]
+    private var netKey = ""
 
-    // Start or stop the automatic sweep that runs with the Bluetooth scan: one
-    // sweep at once, then one every 2 minutes while the scan runs and the app
-    // is in front. Main thread only.
+    static let quickSweepSeconds = 25
+
+    // Start or stop the automatic sweeps that run with the Bluetooth scan: a
+    // full sweep at once, then a quick re-check of the hosts that answered
+    // every 25 seconds and a full sweep every 4th tick (about 100 seconds),
+    // while the scan runs and the app is in front. Main thread only.
     func sync(bleScanning: Bool, appActive: Bool) {
         let want = bleScanning && appActive
         queue.async {
@@ -136,41 +148,80 @@ final class WifiLanScanner: ObservableObject {
             self.autoOn = want
             self.timer?.cancel()
             self.timer = nil
-            if want {
-                let t = DispatchSource.makeTimerSource(queue: self.queue)
-                t.schedule(deadline: .now() + 120, repeating: .seconds(120), leeway: .seconds(5))
-                t.setEventHandler { [weak self] in self?.sweepRequested() }
-                t.resume()
-                self.timer = t
-                self.sweepRequested()
+            if want && !self.lowPower {
+                self.tickCount = 0
+                self.startTimer()
+                self.sweepRequested(full: true)
             }
         }
     }
 
+    // The battery guard: while on, the automatic sweeps stop; the Scan button
+    // and the next sync still work.
+    func setLowPower(_ on: Bool) {
+        queue.async {
+            guard on != self.lowPower else { return }
+            self.lowPower = on
+            self.timer?.cancel()
+            self.timer = nil
+            if !on && self.autoOn {
+                self.tickCount = 0
+                self.startTimer()
+                self.sweepRequested(full: false)
+            }
+        }
+    }
+
+    // Queue only.
+    private func startTimer() {
+        timer?.cancel()
+        timer = nil
+        guard autoOn, !lowPower else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + .seconds(WifiLanScanner.quickSweepSeconds),
+                   repeating: .seconds(WifiLanScanner.quickSweepSeconds), leeway: .seconds(3))
+        t.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.tickCount += 1
+            let full = self.knownHosts.isEmpty || self.tickCount % 4 == 0
+            self.sweepRequested(full: full)
+        }
+        t.resume()
+        timer = t
+    }
+
     // A manual sweep (the Scan button). Works with the Bluetooth scan paused.
     func scanNow() {
-        queue.async { self.sweepRequested() }
+        queue.async { self.sweepRequested(full: true) }
     }
 
     // Queue only. One sweep at a time; a request that arrives during a sweep
-    // runs once more right after it.
-    private func sweepRequested() {
+    // runs once more right after it (a full request wins).
+    private func sweepRequested(full: Bool) {
         if busy {
             rerun = true
+            pendingFull = pendingFull || full
             return
         }
         busy = true
+        var nextFull = full
         DispatchQueue.main.async { self.isScanning = true }
         repeat {
             rerun = false
-            sweep()
+            sweep(full: nextFull)
+            nextFull = pendingFull
+            pendingFull = false
         } while rerun
         busy = false
-        DispatchQueue.main.async { self.isScanning = false }
+        DispatchQueue.main.async {
+            self.isScanning = false
+            self.progressText = ""
+        }
     }
 
-    // Queue only. One full pass over the joined network.
-    private func sweep() {
+    // Queue only. A quick sweep re-checks the hosts that answered before; a
+    // full sweep also runs the UPnP search and checks every host on the subnet.
+    private func sweep(full: Bool) {
         guard let iface = WifiLanScanner.wifiIPv4() else {
             publish([], onWifi: false, network: "Not on Wi-Fi",
                     status: "Not on Wi-Fi. Join a Wi-Fi network, then scan again.")
@@ -179,27 +230,63 @@ final class WifiLanScanner: ObservableObject {
         let router = WifiLanScanner.routerText(iface)
         let network = "Wi-Fi · \(iface.ip) · router \(router)"
         publishProgress(network: network)
-        let hosts = WifiLanScanner.hosts(iface)
-        guard !hosts.isEmpty else {
+        let key = "\(iface.addr)/\(iface.mask)"
+        if key != netKey {
+            netKey = key
+            knownHosts = []
+            cachedFacts = [:]
+            seenAt = [:]
+        }
+        let allHosts = WifiLanScanner.hosts(iface)
+        guard !allHosts.isEmpty else {
             publish([], onWifi: true, network: network, status: "Could not read this network's address range.")
             return
         }
-
-        // 1. UPnP: who answers a search, and its description document.
-        var facts: [String: WifiHostFacts] = [:]
-        for (ip, upnp) in WifiLanScanner.discoverUpnp(hosts: hosts) {
-            var f = facts[ip] ?? WifiHostFacts(ip: ip)
-            f.upnp = upnp
-            facts[ip] = f
+        let doFull = full || knownHosts.isEmpty
+        let hosts = doFull ? allHosts : allHosts.filter { knownHosts.contains($0) }
+        guard !hosts.isEmpty else {
+            publish([], onWifi: true, network: network, status: "No known hosts to re-check. Tap Scan for a full sweep.")
+            return
+        }
+        DispatchQueue.main.async {
+            self.progressText = doFull
+                ? "Checking 0 of \(hosts.count) hosts · 0%"
+                : "Re-checking \(hosts.count) known \(hosts.count == 1 ? "host" : "hosts")"
         }
 
-        // 2. TCP sweep of the hosts on this network.
+        // 1. UPnP (full sweep only): who answers a search, and its document.
+        var facts: [String: WifiHostFacts] = doFull ? [:] : cachedFacts.filter { knownHosts.contains($0.key) }
+        if doFull {
+            for (ip, upnp) in WifiLanScanner.discoverUpnp(hosts: hosts) {
+                var f = facts[ip] ?? WifiHostFacts(ip: ip)
+                f.upnp = upnp
+                facts[ip] = f
+            }
+        }
+
+        // 2. TCP sweep of the hosts.
+        let ports = WifiLanScanner.ports
         var targets: [(String, UInt16)] = []
-        targets.reserveCapacity(hosts.count * WifiLanScanner.ports.count)
+        targets.reserveCapacity(hosts.count * ports.count)
         for h in hosts {
-            for p in WifiLanScanner.ports { targets.append((h, p)) }
+            for p in ports { targets.append((h, p)) }
         }
-        for (ip, open) in TcpSweep(targets: targets).run() {
+        var lastPct = -1
+        let hostCount = hosts.count
+        let portCount = max(1, ports.count)
+        let onProgress: (Int, Int) -> Void = { [weak self] done, total in
+            let pct = total > 0 ? (done * 100 / total) : 0
+            if lastPct < 0 || pct != lastPct {
+                lastPct = pct
+                let hostDone = min(hostCount, done / portCount + 1)
+                DispatchQueue.main.async {
+                    guard let self = self, self.isScanning else { return }
+                    let next = "Checking \(hostDone) of \(hostCount) hosts · \(pct)%"
+                    if self.progressText != next { self.progressText = next }
+                }
+            }
+        }
+        for (ip, open) in TcpSweep(targets: targets, onProgress: onProgress).run() {
             var f = facts[ip] ?? WifiHostFacts(ip: ip)
             f.ports = open
             facts[ip] = f
@@ -247,6 +334,8 @@ final class WifiLanScanner: ObservableObject {
         // An address that did not answer this sweep is no longer on the list;
         // its row still stays in the scan session file, where it was recorded.
         seenAt = seenAt.filter { facts[$0.key] != nil }
+        cachedFacts = facts
+        knownHosts = Set(facts.keys)
         out.sort { a, b in
             if a.flagged != b.flagged { return a.flagged }
             return (WifiLanScanner.ipValue(a.ip) ?? 0) < (WifiLanScanner.ipValue(b.ip) ?? 0)
@@ -697,6 +786,7 @@ private final class TcpSweep {
     }
 
     private let targets: [(String, UInt16)]
+    private let onProgress: ((Int, Int) -> Void)?
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "com.squachwatch.wifilan.tcp")
     private let done = DispatchSemaphore(value: 0)
@@ -704,12 +794,14 @@ private final class TcpSweep {
     private let timeout: TimeInterval = 0.35
     private var next = 0
     private var inFlight = 0
+    private var completed = 0
     private var open: [String: Set<UInt16>] = [:]
     private var signalled = false
     private var stopped = false
 
-    init(targets: [(String, UInt16)]) {
+    init(targets: [(String, UInt16)], onProgress: ((Int, Int) -> Void)? = nil) {
         self.targets = targets
+        self.onProgress = onProgress
     }
 
     func run() -> [String: Set<UInt16>] {
@@ -778,6 +870,8 @@ private final class TcpSweep {
 
     private func complete(ip: String, port: UInt16, ok: Bool) {
         var fire = false
+        var progress = 0
+        var total = 0
         lock.lock()
         if ok { open[ip, default: []].insert(port) }
         if stopped {
@@ -785,6 +879,9 @@ private final class TcpSweep {
             return
         }
         inFlight -= 1
+        completed += 1
+        progress = completed
+        total = targets.count
         let more = takeLocked(maxInFlight)
         if inFlight == 0 && next >= targets.count && !signalled {
             signalled = true
@@ -792,6 +889,7 @@ private final class TcpSweep {
         }
         lock.unlock()
         for (i, p) in more { begin(ip: i, port: p) }
+        onProgress?(progress, total)
         if fire { done.signal() }
     }
 }

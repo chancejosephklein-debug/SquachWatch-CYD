@@ -1,0 +1,419 @@
+import SwiftUI
+import AVFoundation
+import UIKit
+import Combine
+
+// Keys and defaults for the field tools on the Radar tab and the drive report.
+enum FieldKeys {
+    static let speech = "alertSpeech"
+    static let surveillanceOnly = "alertSurveillanceOnly"
+    static let sirenCallout = "sirenCallout"
+    static let knownSpot = "knownSpotAlerts"
+    static let trackLost = "trackLostAlarm"
+    static let dim = "fieldDim"
+    static let dimLevel = "fieldDimLevel"
+    static let batteryGuard = "fieldBatteryGuard"
+    static let retentionDays = "scanRetentionDays"
+    static let lightLog = "scanLightLog"
+}
+
+// Audio session helper shared by the spoken callouts and the siren listener.
+// While the siren listener runs, the session stays in record mode so a spoken
+// callout does not stop the microphone.
+enum FieldAudio {
+    static func configure(recording: Bool) {
+        let session = AVAudioSession.sharedInstance()
+        if recording {
+            try? session.setCategory(.playAndRecord, mode: .default,
+                                     options: [.defaultToSpeaker, .mixWithOthers, .duckOthers])
+        } else {
+            try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
+        }
+        try? session.setActive(true)
+    }
+
+    // Back to playback after the microphone stops, so music keeps its volume.
+    static func releaseRecording() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
+        try? session.setActive(true)
+    }
+}
+
+// A short banner shown over the tabs: siren, known spot, tracked device lost.
+struct FieldBanner: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let symbol: String
+    let tint: Color
+    let target: AppTab?
+    let hideOn: AppTab?
+    let until: Date
+}
+
+// Vibration, spoken callouts and the top banner. The firmware screen opens an
+// alert for any matched detection; the latest Bluetooth match gives the words.
+final class AlertCenter: ObservableObject {
+    @Published private(set) var banner: FieldBanner?
+
+    weak var siren: SirenDetector?
+
+    private let synth = AVSpeechSynthesizer()
+    private let notify = UINotificationFeedbackGenerator()
+    private let impact = UIImpactFeedbackGenerator(style: .heavy)
+    private var clearWork: DispatchWorkItem?
+    private var matchText = ""
+    private var matchType = ""
+    private var matchAt = Date.distantPast
+
+    init() {
+        notify.prepare()
+        impact.prepare()
+    }
+
+    private static func bool(_ key: String, default def: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? def
+    }
+
+    // Called by BleManager when a device matches the firmware tables (at most
+    // once per device every 2.5 s), so the next alert screen can be spoken.
+    func noteMatch(type: String, name: String, title: String, rssi: Int) {
+        matchType = type
+        matchAt = Date()
+        let label = name.isEmpty ? (title.isEmpty ? type : title) : name
+        matchText = "\(label). Signal \(rssi) dBm."
+    }
+
+    // The firmware opened an alert screen (ALERT or WATCH_ALERT).
+    func engineScreen(_ state: String) {
+        guard state == "ALERT" || state == "WATCH_ALERT" else { return }
+        notify.notificationOccurred(.warning)
+        guard AlertCenter.bool(FieldKeys.speech, default: true) else { return }
+        let fresh = Date().timeIntervalSince(matchAt) < 6
+        if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false), fresh,
+           !AreaSighting.surveillanceTypes.contains(matchType) { return }
+        if fresh {
+            speak("Alert. \(matchText)")
+        } else {
+            speak("Alert. Look at the Squatcher screen.")
+        }
+    }
+
+    // SirenDetector found a siren tone.
+    func sirenDetected(pattern: String, level: Double) {
+        guard AlertCenter.bool(FieldKeys.sirenCallout, default: true) else { return }
+        impact.notificationOccurred(.warning)
+        let loud = level > -16 ? "Close" : (level > -28 ? "Near" : "Far")
+        if AlertCenter.bool(FieldKeys.speech, default: true) {
+            speak("Siren detected. \(pattern). \(loud).")
+        }
+        presentBanner(
+            text: "Siren detected · \(pattern)",
+            symbol: "light.beacon.max.fill",
+            tint: Theme.coral,
+            target: .radar,
+            hideOn: .radar,
+            seconds: 8
+        )
+    }
+
+    // The phone came within 200 m of a saved area sighting.
+    func knownSpot(type: String, name: String, distance: Double) {
+        guard AlertCenter.bool(FieldKeys.knownSpot, default: true) else { return }
+        notify.notificationOccurred(.warning)
+        let meters = distance < 1000
+            ? "\(Int(distance.rounded())) meters"
+            : String(format: "%.1f km", distance / 1000)
+        if AlertCenter.bool(FieldKeys.speech, default: true) {
+            speak("Known \(type) ahead, \(meters).")
+        }
+        let label = name.isEmpty ? type : "\(type) \(name)"
+        presentBanner(
+            text: "Known \(label) · \(meters)",
+            symbol: "mappin.and.ellipse",
+            tint: Theme.amber,
+            target: .signals,
+            hideOn: nil,
+            seconds: 9
+        )
+    }
+
+    // The tracked device has not been heard for 50 seconds.
+    func trackedLost(name: String) {
+        guard AlertCenter.bool(FieldKeys.trackLost, default: true) else { return }
+        notify.notificationOccurred(.warning)
+        let label = name.isEmpty ? "Tracked device" : name
+        if AlertCenter.bool(FieldKeys.speech, default: true) {
+            speak("Tracked device lost. \(label).")
+        }
+        presentBanner(
+            text: "\(label) is out of range",
+            symbol: "bell.slash.fill",
+            tint: Theme.amber,
+            target: .signals,
+            hideOn: nil,
+            seconds: 8
+        )
+    }
+
+    func presentBanner(text: String, symbol: String, tint: Color, target: AppTab?, hideOn: AppTab?, seconds: Double) {
+        let item = FieldBanner(
+            text: text,
+            symbol: symbol,
+            tint: tint,
+            target: target,
+            hideOn: hideOn,
+            until: Date().addingTimeInterval(seconds)
+        )
+        banner = item
+        clearWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            if self?.banner?.id == item.id { self?.banner = nil }
+        }
+        clearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    func dismissBanner() {
+        clearWork?.cancel()
+        banner = nil
+    }
+
+    func speak(_ text: String) {
+        let recording = siren?.listening ?? false
+        FieldAudio.configure(recording: recording)
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.95
+        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        synth.speak(utterance)
+    }
+}
+
+// Field mode: dims the screen to save battery on long drives. The old
+// brightness comes back when the switch goes off or the app leaves the front.
+enum ScreenDim {
+    private static var saved: CGFloat?
+
+    static func apply(_ on: Bool) {
+        if on {
+            if saved == nil { saved = UIScreen.main.brightness }
+            let raw = UserDefaults.standard.object(forKey: FieldKeys.dimLevel) as? Double ?? 0.2
+            let level = CGFloat(min(0.6, max(0.05, raw)))
+            UIScreen.main.brightness = level
+        } else {
+            restore()
+        }
+    }
+
+    static func restore() {
+        if let old = saved {
+            UIScreen.main.brightness = old
+            saved = nil
+        }
+    }
+}
+
+// "Getting closer" / "Getting farther" from the RSSI samples of a device.
+enum SignalTrend {
+    static func text(_ samples: [Int]) -> String {
+        guard samples.count >= 8 else { return "Steady" }
+        let half = samples.count / 2
+        let early = samples.prefix(half).reduce(0, +) / max(1, half)
+        let late = samples.suffix(half).reduce(0, +) / max(1, half)
+        let diff = late - early
+        if diff >= 4 { return "Getting closer" }
+        if diff <= -4 { return "Getting farther" }
+        return "Steady"
+    }
+
+    static func color(_ samples: [Int]) -> Color {
+        let t = text(samples)
+        if t == "Getting closer" { return Theme.mint }
+        if t == "Getting farther" { return Theme.amber }
+        return Theme.textSecondary
+    }
+}
+
+// Free Apple ID builds stop after 7 days. The bundle folder's creation date
+// is the install date; it changes on each sideload.
+enum InstallInfo {
+    static let freeDays = 7
+    private static let fallbackKey = "installBundleDate"
+
+    static func installDate() -> Date {
+        if let values = try? Bundle.main.bundleURL.resourceValues(forKeys: [.creationDateKey]),
+           let created = values.creationDate {
+            return created
+        }
+        let defaults = UserDefaults.standard
+        if let stamp = defaults.object(forKey: fallbackKey) as? Double {
+            return Date(timeIntervalSince1970: stamp)
+        }
+        let now = Date()
+        defaults.set(now.timeIntervalSince1970, forKey: fallbackKey)
+        return now
+    }
+
+    static func daysLeft(now: Date = Date()) -> Int {
+        let elapsed = now.timeIntervalSince(installDate())
+        let left = freeDays - Int(elapsed / 86400)
+        return max(0, min(freeDays, left))
+    }
+
+    static func resignText(now: Date = Date()) -> String {
+        let left = daysLeft(now: now)
+        if left <= 0 { return "Re-sign today" }
+        if left == 1 { return "Re-sign in 1 day" }
+        return "Re-sign in \(left) days"
+    }
+
+    static func resignByText() -> String {
+        let date = installDate().addingTimeInterval(Double(freeDays) * 86400)
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter.string(from: date)
+    }
+}
+
+// Runs while the app is open: checks the battery guard, the tracked-device
+// lost alarm and the known-spot reminder, and reads the free storage.
+final class FieldMonitor: ObservableObject {
+    @Published private(set) var batteryPercent: Int?
+    @Published private(set) var batteryCharging = false
+    @Published private(set) var lowPowerMode = false
+    @Published private(set) var batteryGuardOn = false
+    @Published private(set) var freeStorageText = "—"
+
+    private let ble: BleManager
+    private let location: LocationManager
+    private let area: AreaSightingsStore
+    private let wifi: WifiLanScanner
+    private let alert: AlertCenter
+    private var timer: Timer?
+    private var tickCount = 0
+    private var nearIds: Set<String> = []
+    private var lastReminded: [String: Date] = [:]
+    private var trackedSeen: Date?
+    private var trackedLostNotified = false
+
+    init(ble: BleManager, location: LocationManager, area: AreaSightingsStore, wifi: WifiLanScanner, alert: AlertCenter) {
+        self.ble = ble
+        self.location = location
+        self.area = area
+        self.wifi = wifi
+        self.alert = alert
+        UIDevice.current.isBatteryMonitoringEnabled = true
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    func start() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        tick()
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        nearIds = []
+        trackedSeen = nil
+        trackedLostNotified = false
+        if batteryGuardOn {
+            batteryGuardOn = false
+            wifi.setLowPower(false)
+        }
+    }
+
+    private func tick() {
+        tickCount += 1
+        let lowMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        if lowPowerMode != lowMode { lowPowerMode = lowMode }
+
+        let level = UIDevice.current.batteryLevel
+        let state = UIDevice.current.batteryState
+        let pct: Int? = level >= 0 ? Int((level * 100).rounded()) : nil
+        if batteryPercent != pct { batteryPercent = pct }
+        let charging = state == .charging || state == .full
+        if batteryCharging != charging { batteryCharging = charging }
+
+        let guardWanted = UserDefaults.standard.object(forKey: FieldKeys.batteryGuard) as? Bool ?? true
+        let weak = (pct ?? 100) <= 20 && !charging
+        let guardOn = guardWanted && (weak || lowMode)
+        if guardOn != batteryGuardOn {
+            batteryGuardOn = guardOn
+            wifi.setLowPower(guardOn)
+        }
+
+        if tickCount % 10 == 0 { updateStorage() }
+        if tickCount % 2 == 0 {
+            checkTracked()
+            checkKnownSpot()
+        }
+    }
+
+    private func checkTracked() {
+        guard let id = ble.trackedId else {
+            trackedSeen = nil
+            trackedLostNotified = false
+            return
+        }
+        if ble.devices.contains(where: { $0.id == id }) {
+            trackedSeen = Date()
+            trackedLostNotified = false
+            return
+        }
+        guard let seen = trackedSeen, !trackedLostNotified else { return }
+        if Date().timeIntervalSince(seen) >= 50 {
+            trackedLostNotified = true
+            alert.trackedLost(name: ble.trackedName)
+        }
+    }
+
+    // Known-spot reminder: fires when the phone enters 200 m of a saved
+    // sighting; the sighting stays "near" until the phone is more than 350 m
+    // away, so the edge of the circle does not re-fire it.
+    private func checkKnownSpot() {
+        let enabled = UserDefaults.standard.object(forKey: FieldKeys.knownSpot) as? Bool ?? true
+        guard enabled, let lat = location.latitude, let lon = location.longitude, !area.sightings.isEmpty else {
+            nearIds = []
+            return
+        }
+        let now = Date()
+        var nowNear: Set<String> = []
+        var keep: Set<String> = []
+        for sighting in area.sightings {
+            let d = AreaGeo.distance(lat1: lat, lon1: lon, lat2: sighting.lat, lon2: sighting.lon)
+            if d <= 200 {
+                nowNear.insert(sighting.id)
+                if !nearIds.contains(sighting.id) {
+                    if let last = lastReminded[sighting.id], now.timeIntervalSince(last) < 600 { continue }
+                    lastReminded[sighting.id] = now
+                    alert.knownSpot(type: sighting.type, name: sighting.displayName, distance: d)
+                }
+            } else if d <= 350, nearIds.contains(sighting.id) {
+                keep.insert(sighting.id)
+            }
+        }
+        nearIds = nowNear.union(keep)
+    }
+
+    private func updateStorage() {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+        if let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let bytes = values.volumeAvailableCapacityForImportantUsage, bytes > 0 {
+            let text = String(format: "%.1f GB free", Double(bytes) / 1_073_741_824.0)
+            if freeStorageText != text { freeStorageText = text }
+        } else if freeStorageText != "—" {
+            freeStorageText = "—"
+        }
+    }
+}

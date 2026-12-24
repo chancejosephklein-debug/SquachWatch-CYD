@@ -28,6 +28,8 @@
     <string>Squatcher uses Bluetooth to look for surveillance-device advertisements near you.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Squatcher uses your location to add coordinates to detection logs and alert cards.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Squatcher uses the microphone only while the Radar tab is open, to listen for siren sounds and show their loudness.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Squatcher scans the Wi-Fi network this iPhone is joined to (its router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports) and looks for devices that answer on your local network.</string>
     <key>NSBonjourServices</key>
