@@ -208,8 +208,10 @@ final class ObservationStore: ObservableObject {
         let key = sessionKey.isEmpty ? "live" : sessionKey
         if key != liveSession {
             liveSession = key
+            // Per-session advert totals restart. The last advert count seen per
+            // device is kept so a new session row counts only the adverts heard
+            // after the scan restarted, not the device's earlier total.
             liveTotals = [:]
-            lastAdverts = [:]
         }
         var batch: [ObservationRecord] = []
         for device in devices {
