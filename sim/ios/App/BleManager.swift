@@ -266,6 +266,13 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     // Name of the tracked device, kept in settings, so the Signals tab can
     // still name it while it is out of range or after a relaunch.
     @Published private(set) var trackedName = ""
+    // Last time each device id was heard (main thread only). Kept after a
+    // device drops out of `devices` at 45 s, so the tracked-device lost alarm
+    // can count 50 s from the last advert instead of from the list window.
+    private var lastHeard: [String: Date] = [:]
+
+    // Main thread only.
+    func lastHeardTime(id: String) -> Date? { lastHeard[id] }
 
     static let trackPulseRssi = -65
     private static let trackedDefaultsKey = "trackedBleId"
@@ -350,6 +357,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         advertCache = advertCache.filter { live[$0.key] != nil }
         lastFlaggedNote = lastFlaggedNote.filter { live[$0.key] != nil }
         lastMatchNote = lastMatchNote.filter { live[$0.key] != nil }
+        lastHeard = lastHeard.filter { now.timeIntervalSince($0.value) < 600 }
         let sorted = live.values.sorted { $0.rssi > $1.rssi }
         var byId: [String: BleDevice] = [:]
         for device in sorted { byId[device.id] = device }
@@ -556,6 +564,7 @@ final class BleManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             )
         }
         deviceTable[id] = device
+        lastHeard[id] = now
 
         // A match tells the field callouts what was heard, so the alert
         // screen that follows can be read out loud.

@@ -85,7 +85,7 @@ final class AppModel: ObservableObject {
         if active { location.start() } else if background { location.stop() }
         if background { siren.stop() }
         monitor.start()
-        syncWifiScan(appActive: active)
+        syncWifiScan(appActive: !background)
     }
 
     // Only the background stops the radios; the short inactive state (Control
@@ -102,8 +102,11 @@ final class AppModel: ObservableObject {
         }
         // Use the phase this callback carries: the scenePhase property can
         // still hold the old value here, and on a cold start the Bluetooth
-        // scan begins in the same update as the change to active.
-        syncWifiScan(appActive: phase == .active)
+        // scan begins in the same update as the change to active. Only the
+        // background pauses the automatic Wi-Fi sweeps; the short inactive
+        // state (Control Center, a system alert) keeps them going, like the
+        // Bluetooth scan.
+        syncWifiScan(appActive: phase != .background)
     }
 
     func stop() {
@@ -114,8 +117,9 @@ final class AppModel: ObservableObject {
     }
 
     // The Wi-Fi scan follows the Bluetooth scan (see WifiLanScanner.sync).
+    // Only the background counts as not active, matching the Bluetooth scan.
     func syncWifiScan(appActive: Bool? = nil) {
-        let active = appActive ?? (UIApplication.shared.applicationState == .active)
+        let active = appActive ?? (UIApplication.shared.applicationState != .background)
         wifiLan.sync(bleScanning: ble.scanning, appActive: active)
     }
 }

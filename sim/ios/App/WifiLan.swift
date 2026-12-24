@@ -123,9 +123,6 @@ final class WifiLanScanner: ObservableObject {
     private let queue = DispatchQueue(label: "com.squachwatch.wifilan", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var autoOn = false          // queue only
-    private var busy = false            // queue only
-    private var rerun = false           // queue only
-    private var pendingFull = false     // queue only
     private var lowPower = false        // queue only: battery guard pauses auto sweeps
     private var tickCount = 0           // queue only
     private var seenAt: [String: Date] = [:]   // queue only: first time each address answered
@@ -195,24 +192,11 @@ final class WifiLanScanner: ObservableObject {
         queue.async { self.sweepRequested(full: true) }
     }
 
-    // Queue only. One sweep at a time; a request that arrives during a sweep
-    // runs once more right after it (a full request wins).
+    // Queue only. The queue is serial, so sweeps run one at a time and in
+    // the order they were asked for.
     private func sweepRequested(full: Bool) {
-        if busy {
-            rerun = true
-            pendingFull = pendingFull || full
-            return
-        }
-        busy = true
-        var nextFull = full
         DispatchQueue.main.async { self.isScanning = true }
-        repeat {
-            rerun = false
-            sweep(full: nextFull)
-            nextFull = pendingFull
-            pendingFull = false
-        } while rerun
-        busy = false
+        sweep(full: full)
         DispatchQueue.main.async {
             self.isScanning = false
             self.progressText = ""

@@ -156,6 +156,14 @@ final class SirenDetector: ObservableObject {
         let db: Double
     }
 
+    // Session numbers: mainSession changes on the main thread at every
+    // start and stop; the analysis queue copies it into `session` when a
+    // listening run begins. A screen update carries its number and is dropped
+    // if the listener has stopped or restarted since.
+    private var mainSession = 0
+    private var session = 0
+    private var interruptionToken: NSObjectProtocol?
+
     // Queue-only state.
     private var history: [Frame] = []
     private var recentDb: [(t: TimeInterval, db: Double)] = []
@@ -176,9 +184,21 @@ final class SirenDetector: ObservableObject {
         vDSP_hann_window(&w, vDSP_Length(2048), Int32(vDSP_HANN_NORM))
         window = w
         fftSetup = vDSP_create_fftsetup(vDSP_Length(11), FFTRadix(kFFTRadix2))
+        // A call, FaceTime or Siri interrupts the audio session and stops
+        // the engine. Note it, and try to start again when iOS ends it.
+        interruptionToken = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            self?.handleInterruption(note)
+        }
     }
 
     deinit {
+        if let token = interruptionToken {
+            NotificationCenter.default.removeObserver(token)
+        }
         if let setup = fftSetup {
             vDSP_destroy_fftsetup(setup)
         }
@@ -218,12 +238,7 @@ final class SirenDetector: ObservableObject {
     }
 
     private func beginListening() {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .mixWithOthers, .duckOthers])
-            try session.setActive(true)
-        } catch {
+        guard FieldAudio.configure(recording: true) else {
             statusText = "Could not start the microphone"
             return
         }
@@ -231,6 +246,7 @@ final class SirenDetector: ObservableObject {
         let format = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             statusText = "No microphone input"
+            FieldAudio.releaseRecording()
             return
         }
         if !tapInstalled {
@@ -248,9 +264,13 @@ final class SirenDetector: ObservableObject {
                 tapInstalled = false
             }
             statusText = "Could not start the microphone"
+            FieldAudio.releaseRecording()
             return
         }
+        mainSession += 1
+        let gen = mainSession
         queue.async {
+            self.session = gen
             self.history.removeAll()
             self.recentDb.removeAll()
             self.activeSince = nil
@@ -263,11 +283,42 @@ final class SirenDetector: ObservableObject {
         statusText = "Listening for sirens"
     }
 
-    // Stops the microphone and puts the audio session back to playback.
+    // Main thread. A call, FaceTime or Siri interrupts the audio session and
+    // the engine stops. Say so, and try to start again when the interruption
+    // ends.
+    private func handleInterruption(_ note: Notification) {
+        guard listening,
+              let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began {
+            statusText = "Microphone paused by a call or Siri"
+            return
+        }
+        guard listening else { return }
+        guard FieldAudio.configure(recording: true) else {
+            stop()
+            statusText = "Microphone stopped. Tap Listen."
+            return
+        }
+        if engine.isRunning {
+            statusText = "Listening for sirens"
+            return
+        }
+        do {
+            try engine.start()
+            statusText = "Listening for sirens"
+        } catch {
+            stop()
+            statusText = "Microphone stopped. Tap Listen."
+        }
+    }
+
+    // Stops the microphone and hands the audio session back to other audio.
     func stop() {
-        guard running || tapInstalled else { return }
+        guard running || tapInstalled || listening else { return }
+        mainSession += 1
         running = false
-        engine.stop()
+        if engine.isRunning { engine.stop() }
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -280,17 +331,15 @@ final class SirenDetector: ObservableObject {
             self.fired = false
         }
         FieldAudio.releaseRecording()
-        if listening != false { listening = false }
-        if detected != false { detected = false }
-        if pattern != "" { pattern = "" }
+        listening = false
+        detected = false
+        pattern = ""
         statusText = "Microphone off"
-        if spectrum.contains(where: { $0 > 0.001 }) {
-            spectrum = Array(repeating: 0, count: SirenDetector.barCount)
-        }
-        if levelDb != -90 { levelDb = -90 }
-        if proximity != "—" { proximity = "—" }
-        if trend != "Steady" { trend = "Steady" }
-        if toneHz != 0 { toneHz = 0 }
+        spectrum = Array(repeating: 0, count: SirenDetector.barCount)
+        levelDb = -90
+        proximity = "—"
+        trend = "Steady"
+        toneHz = 0
     }
 
     // Audio thread: copy one buffer and hand it to the analysis queue.
@@ -309,6 +358,7 @@ final class SirenDetector: ObservableObject {
     // Queue only. One FFT, the strongest tone in the siren band, and the
     // decision over the last few seconds.
     private func analyze(_ input: [Float], sampleRate: Double) {
+        let gen = session
         let n = fftSize
         var rms: Float = 0
         vDSP_rmsqv(input, 1, &rms, vDSP_Length(n))
@@ -367,9 +417,12 @@ final class SirenDetector: ObservableObject {
         while let f = recentDb.first, now - f.t > 6 { recentDb.removeFirst() }
 
         // A clear tone in the siren band. Speech and noise spread over many
-        // bins, so their peak-to-mean ratio stays low.
-        let recent = history.filter {
-            now - $0.t <= 3.0 && $0.db > -46 && $0.tonal > 6.5 && $0.hz > 420 && $0.hz < 2100
+        // bins, so their peak-to-mean ratio stays low. Very quiet frames
+        // (below -46 dBFS) need a cleaner peak; the floor is -58 dBFS, which
+        // covers a siren heard through a closed car window in traffic.
+        let recent = history.filter { f in
+            guard now - f.t <= 3.0, f.db > -58, f.hz > 420, f.hz < 2100 else { return false }
+            return f.tonal > (f.db < -46 ? 9.0 : 6.5)
         }
         var active = false
         var found = ""
@@ -388,16 +441,25 @@ final class SirenDetector: ObservableObject {
                 dir = d
                 lastExt = f
             }
+            // How long the tone sits near its lowest or highest value: a
+            // hi-lo siren holds two notes, a wail or yelp sweeps the middle.
+            var dwell = 0.0
+            if range > 1 {
+                let near = freqs.filter { $0 <= lowF + 70 || $0 >= highF - 70 }.count
+                dwell = Double(near) / Double(freqs.count)
+            }
             let span = (recent.last?.t ?? now) - (recent.first?.t ?? now)
             if range >= 140 && span >= 0.9 {
-                if reversals >= 3 {
-                    found = range >= 300 ? "Yelp" : "Hi-lo"
+                if dwell >= 0.8 && reversals >= 1 {
+                    found = "Hi-lo"
+                } else if reversals >= 3 && range >= 300 {
+                    found = "Yelp"
                 } else {
                     found = "Wail"
                 }
                 active = true
             } else if range >= 90 && reversals >= 1 && span >= 1.2 {
-                found = "Wail"
+                found = dwell >= 0.8 ? "Hi-lo" : "Wail"
                 active = true
             }
         }
@@ -453,6 +515,9 @@ final class SirenDetector: ObservableObject {
             let status = isDet ? "Siren detected · \(pat)" : "Listening for sirens"
             let event = endedEvent
             DispatchQueue.main.async {
+                // Frames queued before stop() (or from an earlier listening
+                // run) must not repaint the scope or fire a callout.
+                guard self.running, self.mainSession == gen else { return }
                 if abs(self.levelDb - level) >= 0.5 { self.levelDb = level }
                 if self.proximity != prox { self.proximity = prox }
                 if self.trend != tr { self.trend = tr }
@@ -460,7 +525,7 @@ final class SirenDetector: ObservableObject {
                 if self.spectrum != bars { self.spectrum = bars }
                 if self.detected != isDet { self.detected = isDet }
                 if self.pattern != pat { self.pattern = pat }
-                if self.running, self.statusText != status { self.statusText = status }
+                if self.statusText != status { self.statusText = status }
                 if startedNow { self.onDetected?(pat.isEmpty ? "Siren" : pat, level) }
                 if let event = event { self.onEnded?(event) }
             }

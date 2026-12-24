@@ -17,26 +17,64 @@ enum FieldKeys {
     static let lightLog = "scanLightLog"
 }
 
-// Audio session helper shared by the spoken callouts and the siren listener.
-// While the siren listener runs, the session stays in record mode so a spoken
-// callout does not stop the microphone.
+// The one owner of the audio session, shared by the spoken callouts and the
+// siren listener. While the siren listener runs the session stays in record
+// mode so a spoken callout does not stop the microphone. When nothing needs
+// the session any more it is deactivated with notifyOthersOnDeactivation, so
+// music or CarPlay comes back to full volume instead of staying ducked.
 enum FieldAudio {
-    static func configure(recording: Bool) {
+    private static var recording = false
+    private static var speaking = false
+
+    // Switches to the category the current use needs and activates the
+    // session. Returns false when the session could not be activated.
+    @discardableResult
+    static func configure(recording want: Bool) -> Bool {
         let session = AVAudioSession.sharedInstance()
-        if recording {
-            try? session.setCategory(.playAndRecord, mode: .default,
-                                     options: [.defaultToSpeaker, .mixWithOthers, .duckOthers])
-        } else {
+        recording = want
+        if want {
+            if session.category != .playAndRecord {
+                try? session.setCategory(.playAndRecord, mode: .default,
+                                         options: [.defaultToSpeaker, .mixWithOthers, .duckOthers])
+            }
+        } else if session.category != .playback {
             try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
         }
-        try? session.setActive(true)
+        do {
+            try session.setActive(true)
+            return true
+        } catch {
+            return false
+        }
     }
 
-    // Back to playback after the microphone stops, so music keeps its volume.
+    static func speechStarted() {
+        speaking = true
+    }
+
+    // Called when a spoken callout finishes or is cancelled.
+    static func speechEnded() {
+        speaking = false
+        if !recording { deactivate() }
+    }
+
+    // The microphone stopped: back to plain playback while a callout is still
+    // speaking, else hand the session back so other audio returns to normal.
     static func releaseRecording() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
-        try? session.setActive(true)
+        recording = false
+        if speaking {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback {
+                try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            }
+            try? session.setActive(true)
+        } else {
+            deactivate()
+        }
+    }
+
+    private static func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 }
 
@@ -53,7 +91,7 @@ struct FieldBanner: Identifiable, Equatable {
 
 // Vibration, spoken callouts and the top banner. The firmware screen opens an
 // alert for any matched detection; the latest Bluetooth match gives the words.
-final class AlertCenter: ObservableObject {
+final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var banner: FieldBanner?
 
     weak var siren: SirenDetector?
@@ -66,9 +104,21 @@ final class AlertCenter: ObservableObject {
     private var matchType = ""
     private var matchAt = Date.distantPast
 
-    init() {
+    override init() {
+        super.init()
+        synth.delegate = self
         notify.prepare()
         impact.prepare()
+    }
+
+    // The synth calls these on the main thread when an utterance ends, so the
+    // audio session can be handed back to other audio.
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        if !synthesizer.isSpeaking { FieldAudio.speechEnded() }
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        if !synthesizer.isSpeaking { FieldAudio.speechEnded() }
     }
 
     private static func bool(_ key: String, default def: Bool) -> Bool {
@@ -182,12 +232,12 @@ final class AlertCenter: ObservableObject {
     }
 
     func speak(_ text: String) {
-        let recording = siren?.listening ?? false
-        FieldAudio.configure(recording: recording)
+        FieldAudio.configure(recording: siren?.listening ?? false)
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         let utterance = AVSpeechUtterance(string: text)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.95
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        FieldAudio.speechStarted()
         synth.speak(utterance)
     }
 }
@@ -246,8 +296,26 @@ enum InstallInfo {
     static let freeDays = 7
     private static let fallbackKey = "installBundleDate"
 
+    // The profile is read once and cached: the Radar tab's check panel asks
+    // for these values several times a second while the tab is open.
+    private static var expiryLoaded = false
+    private static var cachedExpiry: Date?
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter
+    }()
+
     // The ExpirationDate inside the CMS-wrapped embedded.mobileprovision.
     static func expiryDate() -> Date? {
+        if expiryLoaded { return cachedExpiry }
+        expiryLoaded = true
+        cachedExpiry = loadExpiryDate()
+        return cachedExpiry
+    }
+
+    private static func loadExpiryDate() -> Date? {
         guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
               let data = FileManager.default.contents(atPath: path) else { return nil }
         guard let start = data.range(of: Data("<?xml".utf8)),
@@ -302,10 +370,7 @@ enum InstallInfo {
 
     static func resignByText() -> String {
         let date = expiryDate() ?? installDate().addingTimeInterval(Double(freeDays) * 86400)
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
+        return dayFormatter.string(from: date)
     }
 }
 
@@ -398,9 +463,19 @@ final class FieldMonitor: ObservableObject {
             trackedLostNotified = false
             return
         }
-        if ble.devices.contains(where: { $0.id == id }) {
-            trackedSeen = Date()
-            trackedLostNotified = false
+        // Count from the last advert. The device list drops a device 45 s
+        // after its last advert, so the list alone would delay the alarm to
+        // about 95 s; lastHeard keeps the real advert time.
+        if let heard = ble.lastHeardTime(id: id) {
+            trackedSeen = heard
+            if Date().timeIntervalSince(heard) >= 50 {
+                if !trackedLostNotified {
+                    trackedLostNotified = true
+                    alert.trackedLost(name: ble.trackedName)
+                }
+            } else if trackedLostNotified {
+                trackedLostNotified = false
+            }
             return
         }
         guard let seen = trackedSeen, !trackedLostNotified else { return }
