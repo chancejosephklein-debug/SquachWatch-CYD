@@ -78,7 +78,7 @@ check("fingerprint empty without fields", Fingerprint.ble(type: "", mfgId: "", s
 check("fnv1a deterministic", Fingerprint.fnv1a("squatcher") == Fingerprint.fnv1a("squatcher") && Fingerprint.fnv1a("squatcher") != Fingerprint.fnv1a("squatcher2"))
 
 let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-let rec = ObservationRecord(id: "ble:X:s1", kind: .ble, source: .bluetooth, firstSeen: t0, lastSeen: t0.addingTimeInterval(10), deviceKey: "X", fingerprint: "fp1", name: "Flock-AB12")
+let rec = ObservationRecord(id: "ble:X:s1", kind: .ble, source: .bluetooth, firstSeen: t0, lastSeen: t0.addingTimeInterval(10), deviceKey: "X", name: "Flock-AB12", fingerprint: "fp1")
 check("group key prefers device address", rec.groupKey == "X" && rec.displayTitle == "Flock-AB12" && rec.timestamp == rec.lastSeen)
 let recFp = ObservationRecord(id: "legacy:1", kind: .ble, source: .bluetooth, firstSeen: t0, lastSeen: t0, fingerprint: "fp9")
 check("group key falls back to fingerprint", recFp.groupKey == "fp9")
