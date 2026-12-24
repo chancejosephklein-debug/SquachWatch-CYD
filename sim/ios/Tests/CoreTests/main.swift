@@ -58,7 +58,7 @@ check("unknown grade is not a match", unknown.level == .unknown && !unknown.isMa
 let legacy = ClassificationScorer.legacy(type: "FLOCK", vendor: "Flock-BLE", factors: ["Row 1 of file"])
 check("legacy row keeps a partial match", legacy.isMatch && legacy.level == .partial && legacy.factors.contains { $0.contains("confidence grade not stored") }, "\(legacy.factors)")
 check("scores stay below 100", ClassificationScorer.score(for: .strong, factorCount: 50) <= 96)
-check("confidence levels are ordered", ConfidenceLevel.exact.rank > ConfidenceLevel.strong.rank && ConfidenceLevel.strong.rank > ConfidenceLevel.partial.rank && ConfidenceLevel.partial.rank > ConfidenceLevel.weak.rank && ConfidenceLevel.weak.rank > ConfidenceLevel.unknown.rank)
+check("confidence levels are ordered", ConfidenceLevel.strong.rank > ConfidenceLevel.partial.rank && ConfidenceLevel.partial.rank > ConfidenceLevel.weak.rank && ConfidenceLevel.weak.rank > ConfidenceLevel.unknown.rank)
 
 // Quality checks describe the evidence, not a threat.
 let qGood = QualityAssessor.assess(rssi: -60, acc: 10, count: 5, hasLocation: true)

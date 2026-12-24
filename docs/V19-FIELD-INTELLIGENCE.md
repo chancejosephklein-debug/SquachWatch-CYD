@@ -9,17 +9,17 @@ Distribution: free Apple ID + Sideloadly, unsigned IPA built by GitHub Actions.
 | Area | Change |
 | --- | --- |
 | Observation model | `Core/ObservationCore.swift`: typed observation records (Bluetooth, Wi-Fi host, siren, location, system), separate raw reading and classification, data-quality notes, test/production origin, deterministic advert fingerprints. |
-| Classification | Confidence levels (exact, strong, partial, weak, unknown) from the firmware grade, a heuristic 0–96 match score (never a probability), and the observed advert fields that took part in the match. Legacy CSV rows import as "partial" with the reason shown. |
-| Correlation | `CorrelationEngine`: same app device address → likely; same advert shape under a new address → possible; different type/manufacturer/service set → unrelated; too little shared data → insufficient. Positions use GPS accuracy; sightings over 2 km apart lose the "possible" label. Every result lists its reasons. |
-| Profiles | `ProfileBuilder` and the store's `profiles` table group real field records with an app device address. Test rows and records without a stable address are kept out. |
-| History store | `ObservationStore.swift`: local SQLite (WAL) at `Library/Application Support/SquachWatch/intelligence.sqlite`, schema v1 with `PRAGMA user_version` migrations, batched transactional writes on a utility queue, one-time import of existing detection and siren CSV logs (CSV files are never edited or deleted). |
+| Classification | Confidence levels (strong, partial, weak, unknown) from the firmware grade, a heuristic 0–96 match score (never a probability), and the observed advert fields that took part in the match. Legacy CSV rows import as "partial" with the reason shown. |
+| Correlation | `CorrelationEngine`: same app device address → likely; same advert shape under a new address → possible; different type/manufacturer/service set → unrelated; too little shared data → insufficient. Positions use GPS accuracy; sightings over 2 km apart lose the "possible" label. Every result lists its reasons. The four outcomes and their reasons are covered by the Core tests and the Diagnostics self-test. The device card shows the link to other private addresses from stored rows ("Possibly related" count with the advert-shape explanation); there is no separate correlation screen or manual separation control yet. |
+| Profiles | `ProfileBuilder` groups real field records (BLE and Wi-Fi hosts) with an app device address; the store's `profiles` table is rebuilt from `ProfileBuilder` output, so one implementation serves the app and the tests. Test rows and records without a stable address are kept out. |
+| History store | `ObservationStore.swift`: local SQLite (WAL) at `Library/Application Support/SquachWatch/intelligence.sqlite`, schema v1 with `PRAGMA user_version` migrations, batched transactional writes on a utility queue every 2 s, statistics and profiles refreshed every 10 s, one-time import of existing detection and siren CSV logs (CSV files are never edited or deleted). |
 | Siren subsystem | Classification moved to `Core/SirenAnalyzer.swift`: same Wail/Yelp/Hi-lo rules, plus sensitivity (Low/Normal/High), confidence, quality and a measurement summary. Tested with synthetic frames; Tester and CI run the same code. |
 | Watch | Field status dashboard: Bluetooth, Location, Wi-Fi, Logging & alerts, Battery & storage, Free Apple ID build (live state and counts, not green when unavailable). Compact/expanded toggle. |
 | Signals | Sort menu (signal, advert count, last heard, newest, name). Device card adds a classification panel (level badge, score, observed fields, signature catalog entry and its limits) and a stored-history panel (sessions, adverts, first stored, best signal, possibly related addresses). |
 | Radar | Siren confidence/quality/measurement line, recent-siren-events list from today's siren log, sensitivity picker, "App & history" row in the pre-drive check. |
 | Log | Detection search (type, vendor, name, address, raw row). Report becomes a reporting center with six kinds (Daily, Bluetooth, Wi-Fi, Siren, Area, Weekly), text or JSON output, and files saved in `SquachWatch-Logs/Reports`. |
-| Alerts | Bounded local alert history (newest 40, JSON in Application Support) with acknowledge/clear in Diagnostics; storage-low warning below 600 MB (at most every 6 hours). |
-| Diagnostics | The Tester sheet now runs deterministic self-tests (siren, correlation, classification, profiles, summary, report), shows permissions/hardware, build and store details, alert history, and marks demo triggers as test data (30 s window). Test rows can be removed from the history store without touching CSV logs. |
+| Alerts | Bounded local alert history (newest 40, JSON in Application Support) with acknowledge/clear in Diagnostics; storage-low warning below 600 MB (at most every 6 hours). The callout switches control speech, haptics and banners; the history list still records siren, area and tracker alerts that were raised while a callout was off. |
+| Diagnostics | The Tester sheet now runs deterministic self-tests (siren, correlation, classification, profiles, summary, report), shows permissions/hardware, build and store details, alert history. A demo trigger writes one explicit test row (`test:<uuid>`, device key `tester:demo`); live Bluetooth capture is never marked as test. Test rows can be removed from the history store without touching CSV logs. |
 | Design | Flat charcoal cards (12 pt corners, 1 pt edge), quieter background with no coloured glows, `StatusRow`, `LevelBadge`, spacing and type tokens. |
 | Build | Version 19.0 (build 190). CI runs the Core logic tests with `swiftc`, then builds the IPA, and always uploads `build.log`. |
 
@@ -71,14 +71,14 @@ Layers:
 
 ### Writes
 
-- BLE: one row per app device address per scan session (`ble:<device>:<session>`). The live devices are captured every 2 s; advert counts are summed per session; signal, position, name, category, classification and quality update in place with `ON CONFLICT` merge rules. Rows written within 30 s of a Diagnostics demo trigger get `origin = 'test'`.
+- BLE: one row per app device address per scan session (`ble:<device>:<session>`), always `origin = 'production'`. The live devices are captured every 2 s; advert counts are summed per session; signal, position, name, category, classification and quality update in place with `ON CONFLICT` merge rules. The only test rows are the explicit `test:<uuid>` rows written by a Diagnostics demo trigger.
 - Wi-Fi: one row per host per day (`wifi:<ip>:<day>`), updated on each sweep.
 - Siren: one row per event (`siren:<uuid>`), with `metric` = duration in seconds.
-- Batched in `BEGIN IMMEDIATE … COMMIT` every 2 s on one serial utility queue; a failed batch is requeued.
+- Batched in `BEGIN IMMEDIATE … COMMIT` every 2 s on one serial utility queue; a failed batch is requeued and the error stays visible in Diagnostics until a later commit succeeds. Statistics and the profile table refresh every 10 s (5 flushes) and immediately after test-row removal or a demo trigger.
 
 ### Profiles
 
-Rebuilt after each successful batch: production BLE rows with a non-empty `device_key` grouped by address. Label, type, best RSSI, session count and best confidence level are derived from the stored rows.
+Rebuilt in `refreshOnQueue()` from production BLE and Wi-Fi host rows with a non-empty `device_key`, using `ProfileBuilder` (the same code the Core tests cover). Label is the latest non-empty name (or signature title, or "Unnamed device"), type is the latest non-empty signature type, best RSSI is the strongest stored reading, session count counts distinct session keys and the level is the best stored confidence level.
 
 ### Migration and legacy import
 
@@ -95,14 +95,14 @@ Rebuilt after each successful batch: production BLE rows with a non-empty `devic
 ## 4. Detection and classification rules
 
 - The firmware tables (`src/signatures.cpp`, iOS device pages) still decide matches; v19 does not duplicate or alter them.
-- `ClassificationScorer` maps the firmware grade: HIGH → strong (base 80), MED → partial (55), LOW → weak (35); every observed field adds 3 up to +12, capped at 96. Missing grade → unknown (0), not a match. Scores are labelled "match score" and never shown as probabilities.
+- `ClassificationScorer` maps the firmware grade: HIGH → strong (base 80), MED → partial (55), LOW → weak (35); every observed field adds 3 up to +12, capped at 96. Missing grade → unknown (0), not a match. No level claims an "exact" identity. Scores are labelled "match score" and never shown as probabilities.
 - Factors come only from fields present in the advert (manufacturer ID/name, service UUIDs, service data, local name, advert shape, manufacturer data length) or the pack's own UI (Wi-Fi rule, CSV row). Empty values add nothing.
 - `Symbol` levels: severity is not inferred from quality; low quality only flags evidence limits (no fix, weak signal, single advert, rough fix).
 - Correlation thresholds: likely = same app device address; possible = ≥ 0.65 evidence (type 0.25, manufacturer 0.15, service set 0.25 / overlap 0.10, name 0.25 / stem 0.15, position within GPS accuracy 0.15), with −0.35 when sightings are more than 2 km apart; conflicting type/manufacturer/service set = unrelated; anything else = insufficient.
 
 ## 5. Siren analyzer
 
-- Input: frames from the existing 400–2400 Hz FFT peak tracker (time, dominant Hz, peak/mean tonal ratio, RMS dBFS).
+- Input: frames from the existing 400–2400 Hz FFT peak tracker (time, dominant Hz, peak/mean tonal ratio, RMS dBFS). While the 0.8 s hold runs after the last valid frame, the last active confidence and quality text stay on screen instead of dropping to zero.
 - Window: 3 s, min 24 clean frames (Low 28, High 20); tonal ratio must exceed 6.5 at normal loudness or 9.0 below −46 dBFS (High 5.5/7.5, Low 8.0/11.0); level floor −58 dBFS (High −61, Low −56).
 - Patterns: Hi-lo when ≥ 80% of frames sit near the min or max tone with at least one reversal; Yelp when ≥ 3 reversals and ≥ 300 Hz swing; Wail otherwise (≥ 90 Hz swing and ≥ 1 reversal for the relaxed branch).
 - Confidence = 0.40·tonal margin + 0.25·duration + 0.20·swing or dwell + 0.15·frame count (+0.05 for Yelp with ≥ 4 reversals); quality Strong ≥ 0.72, Moderate ≥ 0.5, else Weak. Heuristic, not a probability.
@@ -124,6 +124,10 @@ Rebuilt after each successful batch: production BLE rows with a non-empty `devic
 
 ## 8. Known limits and remaining work
 
+- Detection matching itself is still the firmware matcher (`src/signatures.cpp`); v19 adds a catalog, scoring wrapper and visible factors, not a new matching pipeline with per-signature required/optional fields and exclusions. `.location` and `.system` observation kinds exist in the model but nothing writes them yet (there is no open-port record kind either).
+- The correlation engine is exercised in Core tests and Diagnostics; the only in-app view of it is the "Possibly related" line in the device card (count of other stored addresses with the same advert shape). There is no list of relationship outcomes with reasons and no manual "separate" control.
+- Area intelligence (search, notes, rename, delete, export) and the Look tab are unchanged from v18. Alert quiet periods and per-category policies are not implemented. There is no history pagination, compact/integrity check or per-kind location retention toggle yet. No performance profiling was done on the phone.
+
 - iOS gives apps no raw BLE packet, no direction and no hardware address. Correlation can say "possibly related" only; it never merges records automatically.
 - History import from older CSV logs does not carry the original confidence grade (shown as partial with the reason).
 - Wi-Fi history is per host per day; it does not model DHCP lease changes or vendor OUIs beyond what the firmware scan reports.
@@ -143,7 +147,25 @@ Rebuilt after each successful batch: production BLE rows with a non-empty `devic
 
 ## 10. Release record
 
-Fill in after the final build and live checks:
-- Built commit: `44c0918` + fixes (see README-iPhone.md v19 record for the final hash and run).
-- CI run: see README-iPhone.md.
-- IPA size/md5 and install time: see README-iPhone.md.
+- Source: commit `9630768` (v19). CI run `51676709437` on `macos-15` succeeded:
+  Core tests 126 passed, 0 failed; unsigned IPA built and uploaded.
+- IPA: 7,689,965 bytes, md5 `ed3524cb63d6785f27442a07b2e964b0`
+  (`.live/Squatcher-v19.ipa`).
+- Install and live checks: **not done** for v19. The iPhone was not connected
+  over USB or Wi-Fi when the build finished, so the phone still has v18
+  (`1a423e5`). Steps when the phone is connected: keep it on the Home screen,
+  run `.live/start_v17.ps1`, read `Get-Process sideloadly | Select Id,
+  MainWindowHandle`, put those in `PROC`/`HWND` of `.live/install_v18.py`, run
+  `python .live/install_v18.py`, then check the Watch field status panel,
+  Signals sort and device detail, Radar sensitivity and events, Log > Report
+  kinds and JSON, Diagnostics self-tests and test-row removal.
+- Earlier v19 build attempts and what they fixed:
+  - run `51671917728` (commit `44c0918`): Core test compile failed, fixture
+    names shadowed functions in `SirenSelfTest.runAll()`.
+  - run `51673639088` (commit `911bd4c`): compile failed, argument order in a
+    test `ObservationRecord`.
+  - run `51676312153` (commit `ee33090`): 125 passed, 1 failed; Wi-Fi host
+    profile key is `wifi_host:<ip>`, test expected `wifi:<ip>`.
+  - run `51676709437` (commit `9630768`): success.
+  - runs `51669802339`, `51674011638` were cancelled in the runner queue before
+    they started and were dispatched again.

@@ -544,7 +544,7 @@ struct LevelBadge: View {
 
     private var tint: Color {
         switch level {
-        case .exact, .strong: return Theme.mint
+        case .strong: return Theme.mint
         case .partial: return Theme.amber
         case .weak: return Theme.textSecondary
         case .unknown: return Theme.textTertiary

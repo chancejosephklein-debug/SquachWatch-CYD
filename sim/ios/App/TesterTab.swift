@@ -525,8 +525,13 @@ struct TesterTab: View {
         rssiFocused = false
         let typed = Int(rssiText.trimmingCharacters(in: .whitespaces)) ?? -50
         let rssi = max(-100, min(0, typed))
-        TesterMarker.mark()
         engine.trigger(profile: selectedProfile, rssi: rssi)
+        // One explicit test row for Diagnostics; real devices heard while the
+        // demo alert runs stay production records.
+        store.recordTestRow(
+            name: selectedProfileTitle,
+            note: "Diagnostics demo trigger at \(rssi) dBm. Not a field observation."
+        )
         onTriggered()
     }
 }

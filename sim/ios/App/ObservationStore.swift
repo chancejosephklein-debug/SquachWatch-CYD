@@ -56,6 +56,7 @@ final class ObservationStore: ObservableObject {
     private var timer: DispatchSourceTimer?
     private var started = false
     private var queueError = ""
+    private var refreshTicks = 0
 
     // Live capture state. Main thread only.
     private var liveSession = ""
@@ -164,7 +165,13 @@ final class ObservationStore: ObservableObject {
         source.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.flushOnQueue()
-            self.refreshOnQueue()
+            // Statistics and profiles scan the whole table, so refresh them
+            // every 10 seconds, not on every 2-second flush.
+            self.refreshTicks += 1
+            if self.refreshTicks >= 5 {
+                self.refreshTicks = 0
+                self.refreshOnQueue()
+            }
         }
         source.resume()
         timer = source
@@ -204,7 +211,6 @@ final class ObservationStore: ObservableObject {
             liveTotals = [:]
             lastAdverts = [:]
         }
-        let origin: ObservationOrigin = TesterMarker.recent() ? .test : .production
         var batch: [ObservationRecord] = []
         for device in devices {
             let prev = lastAdverts[device.id] ?? 0
@@ -246,7 +252,7 @@ final class ObservationStore: ObservableObject {
                 id: "ble:" + device.id + ":" + key,
                 kind: .ble,
                 source: .bluetooth,
-                origin: origin,
+                origin: .production,
                 firstSeen: device.firstSeen,
                 lastSeen: device.seen,
                 count: total,
@@ -397,17 +403,12 @@ final class ObservationStore: ObservableObject {
 
     // MARK: - Queries
 
-    func loadRecent(limit: Int = 12, completion: @escaping ([ObservationRecord]) -> Void) {
-        queue.async { [weak self] in
-            guard let self = self, self.db != nil else { return }
-            let records = self.recentOnQueue(limit: limit)
-            DispatchQueue.main.async { completion(records) }
-        }
-    }
-
     func history(deviceKey: String, fingerprint: String, completion: @escaping (DeviceHistory) -> Void) {
         queue.async { [weak self] in
-            guard let self = self, self.db != nil else { return }
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion(DeviceHistory()) }
+                return
+            }
             var h = DeviceHistory()
             if let stmt = self.prepare("SELECT COUNT(*), COALESCE(SUM(count), 0), MIN(first_ts), MAX(last_ts), MIN(best_rssi), COUNT(DISTINCT CASE WHEN session_key <> '' THEN session_key END) FROM observations WHERE kind = 'ble' AND device_key = ? AND origin = 'production';") {
                 defer { sqlite3_finalize(stmt) }
@@ -439,7 +440,12 @@ final class ObservationStore: ObservableObject {
 
     func summary(window: PeriodWindow, now: Date = Date(), completion: @escaping (AnalysisStats) -> Void) {
         queue.async { [weak self] in
-            guard let self = self, self.db != nil else { return }
+            guard let self = self, self.db != nil else {
+                let bounds = window.bounds(now: now)
+                let empty = AnalysisStats(periodStart: bounds.start, periodEnd: bounds.end)
+                DispatchQueue.main.async { completion(empty) }
+                return
+            }
             let stats = self.buildSummary(bounds: window.bounds(now: now))
             DispatchQueue.main.async { completion(stats) }
         }
@@ -447,14 +453,47 @@ final class ObservationStore: ObservableObject {
 
     func deleteTestRows(completion: @escaping (Int) -> Void) {
         queue.async { [weak self] in
-            guard let self = self, self.db != nil else { return }
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion(0) }
+                return
+            }
             let before = self.queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'test';")
             if before > 0 {
                 self.exec("DELETE FROM observations WHERE origin = 'test';")
-                self.rebuildProfilesOnQueue()
+                self.refreshOnQueue()
+            }
+            DispatchQueue.main.async { completion(before) }
+        }
+    }
+
+    // Writes one explicit test row for a Diagnostics demo trigger. Real field
+    // observations are never marked as test.
+    func recordTestRow(name: String, note: String) {
+        let now = Date()
+        let record = ObservationRecord(
+            id: "test:" + UUID().uuidString,
+            kind: .ble,
+            source: .bluetooth,
+            origin: .test,
+            firstSeen: now,
+            lastSeen: now,
+            deviceKey: "tester:demo",
+            sessionKey: "tester",
+            name: name,
+            category: "tester",
+            fingerprint: Fingerprint.ble(type: "DEMO", mfgId: "", services: "", name: name),
+            rawRef: "tester",
+            note: note
+        )
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else { return }
+            guard self.exec("BEGIN IMMEDIATE;") else { return }
+            if self.upsert(record), self.exec("COMMIT;") {
+                self.queueError = ""
+            } else {
+                self.exec("ROLLBACK;")
             }
             self.refreshOnQueue()
-            DispatchQueue.main.async { completion(before) }
         }
     }
 
@@ -588,7 +627,7 @@ final class ObservationStore: ObservableObject {
             requeue(batch)
             return
         }
-        rebuildProfilesOnQueue()
+        queueError = ""
     }
 
     private func requeue(_ batch: [String: ObservationRecord]) {
@@ -682,32 +721,68 @@ final class ObservationStore: ObservableObject {
         return true
     }
 
+    // Rebuilds the profiles table with ProfileBuilder, the same code the Core
+    // tests cover. Only the columns the builder needs are read. The table is
+    // derived data: it is cleared and rewritten inside one transaction.
     private func rebuildProfilesOnQueue() {
         guard db != nil else { return }
-        let levelExpr = """
-        CASE MAX(CASE conf_level WHEN 'exact' THEN 5 WHEN 'strong' THEN 4 WHEN 'partial' THEN 3 WHEN 'weak' THEN 2 ELSE 1 END)
-          WHEN 5 THEN 'exact' WHEN 4 THEN 'strong' WHEN 3 THEN 'partial' WHEN 2 THEN 'weak' ELSE 'unknown' END
-        """
-        let insert = """
-        INSERT INTO profiles(id, profile_key, label, sig_type, first_ts, last_ts, observations, adverts, sessions, best_rssi, conf_level, updated_ts)
-        SELECT 'p:' || device_key, device_key,
-          COALESCE(MAX(CASE WHEN name <> '' THEN name END), MAX(CASE WHEN sig_title <> '' THEN sig_title END), 'Unnamed device'),
-          COALESCE(MAX(CASE WHEN sig_type <> '' THEN sig_type END), ''),
-          MIN(first_ts), MAX(last_ts), COUNT(*), SUM(count),
-          COUNT(DISTINCT CASE WHEN session_key <> '' THEN session_key END),
-          MIN(best_rssi), \(levelExpr), ?
-        FROM observations
-        WHERE kind = 'ble' AND device_key <> '' AND origin = 'production'
-        GROUP BY device_key;
-        """
-        if !exec("BEGIN IMMEDIATE;") { return }
+        let sql = "SELECT kind, device_key, name, category, sig_type, sig_title, first_ts, last_ts, count, session_key, best_rssi, conf_level FROM observations WHERE origin = 'production' AND device_key <> '' AND kind IN ('ble', 'wifi_host');"
+        guard let stmt = prepare(sql) else { return }
+        defer { sqlite3_finalize(stmt) }
+        var rows: [ObservationRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let kind = ObservationKind.from(colText(stmt, 0))
+            let type = colText(stmt, 4)
+            let level = ConfidenceLevel.from(colText(stmt, 11))
+            let cls: Classification? = (type.isEmpty || level == .unknown) ? nil : Classification(
+                type: type,
+                title: colText(stmt, 5),
+                vendor: "",
+                grade: "",
+                level: level,
+                score: 0,
+                factors: [],
+                signatureVersion: AppInfo.signatureVersion
+            )
+            rows.append(ObservationRecord(
+                id: "row:\(rows.count)",
+                kind: kind,
+                source: kind == .wifiHost ? .wifi : .bluetooth,
+                firstSeen: Date(timeIntervalSince1970: colDouble(stmt, 6)),
+                lastSeen: Date(timeIntervalSince1970: colDouble(stmt, 7)),
+                count: colInt(stmt, 8),
+                bestRssi: colOptInt(stmt, 10),
+                deviceKey: colText(stmt, 1),
+                sessionKey: colText(stmt, 9),
+                name: colText(stmt, 2),
+                category: colText(stmt, 3),
+                classification: cls
+            ))
+        }
+        let built = ProfileBuilder.build(from: rows)
+        guard exec("BEGIN IMMEDIATE;") else { return }
         var ok = exec("DELETE FROM profiles;")
-        if ok, let stmt = prepare(insert) {
-            bindOptDouble(stmt, 1, Date().timeIntervalSince1970)
-            ok = sqlite3_step(stmt) == SQLITE_DONE
-            sqlite3_finalize(stmt)
-        } else {
-            ok = false
+        let insert = "INSERT INTO profiles(id, profile_key, label, sig_type, first_ts, last_ts, observations, adverts, sessions, best_rssi, conf_level, updated_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
+        let now = Date().timeIntervalSince1970
+        if ok {
+            for p in built {
+                guard let ins = prepare(insert) else { ok = false; break }
+                bindText(ins, 1, p.id)
+                bindText(ins, 2, p.key)
+                bindText(ins, 3, p.label)
+                bindText(ins, 4, p.type)
+                sqlite3_bind_double(ins, 5, p.firstSeen.timeIntervalSince1970)
+                sqlite3_bind_double(ins, 6, p.lastSeen.timeIntervalSince1970)
+                sqlite3_bind_int64(ins, 7, Int64(p.observationCount))
+                sqlite3_bind_int64(ins, 8, Int64(p.advertCount))
+                sqlite3_bind_int64(ins, 9, Int64(p.sessionCount))
+                bindOptInt(ins, 10, p.bestRssi)
+                bindText(ins, 11, p.bestLevel.rawValue)
+                sqlite3_bind_double(ins, 12, now)
+                if sqlite3_step(ins) != SQLITE_DONE { ok = false }
+                sqlite3_finalize(ins)
+                if !ok { break }
+            }
         }
         if ok {
             if !exec("COMMIT;") { exec("ROLLBACK;") }
@@ -718,6 +793,7 @@ final class ObservationStore: ObservableObject {
 
     private func refreshOnQueue() {
         guard db != nil else { return }
+        rebuildProfilesOnQueue()
         var s = StoreStats()
         s.schemaVersion = queryInt("PRAGMA user_version;")
         s.observations = queryInt("SELECT COUNT(*) FROM observations;")
@@ -752,12 +828,13 @@ final class ObservationStore: ObservableObject {
         sqlite3_bind_int64(stmt, 1, Int64(limit))
         var out: [ObservationProfile] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
+            let key = colText(stmt, 1)
             out.append(ObservationProfile(
                 id: colText(stmt, 0),
-                key: colText(stmt, 1),
+                key: key,
                 label: colText(stmt, 2),
                 type: colText(stmt, 3),
-                kind: .ble,
+                kind: key.hasPrefix("wifi_host:") ? .wifiHost : .ble,
                 firstSeen: Date(timeIntervalSince1970: colDouble(stmt, 4)),
                 lastSeen: Date(timeIntervalSince1970: colDouble(stmt, 5)),
                 observationCount: colInt(stmt, 6),
@@ -765,59 +842,6 @@ final class ObservationStore: ObservableObject {
                 sessionCount: colInt(stmt, 8),
                 bestRssi: colOptInt(stmt, 9),
                 bestLevel: ConfidenceLevel.from(colText(stmt, 10))
-            ))
-        }
-        return out
-    }
-
-    private func recentOnQueue(limit: Int) -> [ObservationRecord] {
-        let sql = "SELECT id, kind, source, origin, first_ts, last_ts, count, best_rssi, last_rssi, lat, lon, acc, device_key, session_key, name, category, sig_type, sig_title, sig_vendor, sig_grade, conf_level, match_score, match_factors, quality, quality_notes, status, fingerprint, raw_ref, note, metric FROM observations ORDER BY last_ts DESC LIMIT ?;"
-        guard let stmt = prepare(sql) else { return [] }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, Int64(limit))
-        var out: [ObservationRecord] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let type = colText(stmt, 16)
-            let level = ConfidenceLevel.from(colText(stmt, 20))
-            let cls: Classification?
-            if type.isEmpty || level == .unknown {
-                cls = nil
-            } else {
-                cls = Classification(
-                    type: type,
-                    title: colText(stmt, 17),
-                    vendor: colText(stmt, 18),
-                    grade: colText(stmt, 19),
-                    level: level,
-                    score: colInt(stmt, 21),
-                    factors: splitLines(colText(stmt, 22)),
-                    signatureVersion: AppInfo.signatureVersion
-                )
-            }
-            out.append(ObservationRecord(
-                id: colText(stmt, 0),
-                kind: ObservationKind.from(colText(stmt, 1)),
-                source: ObservationSource.from(colText(stmt, 2)),
-                origin: ObservationOrigin.from(colText(stmt, 3)),
-                firstSeen: Date(timeIntervalSince1970: colDouble(stmt, 4)),
-                lastSeen: Date(timeIntervalSince1970: colDouble(stmt, 5)),
-                count: colInt(stmt, 6),
-                bestRssi: colOptInt(stmt, 7),
-                lastRssi: colOptInt(stmt, 8),
-                lat: colOptDouble(stmt, 9),
-                lon: colOptDouble(stmt, 10),
-                acc: colOptDouble(stmt, 11),
-                deviceKey: colText(stmt, 12),
-                sessionKey: colText(stmt, 13),
-                name: colText(stmt, 14),
-                category: colText(stmt, 15),
-                classification: cls,
-                quality: ObservationQuality(label: colText(stmt, 23), notes: splitLines(colText(stmt, 24))),
-                status: colText(stmt, 25),
-                fingerprint: colText(stmt, 26),
-                rawRef: colText(stmt, 27),
-                note: colText(stmt, 28),
-                metric: colOptDouble(stmt, 29)
             ))
         }
         return out

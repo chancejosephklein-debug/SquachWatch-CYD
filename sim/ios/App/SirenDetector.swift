@@ -221,6 +221,10 @@ final class SirenDetector: ObservableObject {
     private var recentDb: [(t: TimeInterval, db: Double)] = []
     private var activeSince: TimeInterval?
     private var activePattern = ""
+    // Last active decision, kept while the hold timer runs so confidence and
+    // quality do not drop to zero before the event ends.
+    private var lastConfidence = 0.0
+    private var lastQualityText = ""
     private var fired = false
     private var eventStart = Date()
     private var eventPeak = -120.0
@@ -503,6 +507,8 @@ final class SirenDetector: ObservableObject {
                 if !found.isEmpty { activePattern = found }
                 if db > eventPeak { eventPeak = db }
             }
+            lastConfidence = decision.confidence
+            lastQualityText = "\(decision.quality.label) · \(decision.confidenceText) confidence · \(String(format: "%.1f", decision.span)) s window · \(Int(decision.rangeHz.rounded())) Hz swing"
             if !fired, let since = activeSince, now - since >= 0.7 {
                 fired = true
                 startedNow = true
@@ -540,12 +546,8 @@ final class SirenDetector: ObservableObject {
             let isDet = fired
             let pat = isDet ? activePattern : ""
             let status = isDet ? "Siren detected · \(pat)" : "Listening for sirens"
-            let conf = isDet ? decision.confidence : 0
-            let swing = Int(decision.rangeHz.rounded())
-            let held = String(format: "%.1f", decision.span)
-            let qual = isDet
-                ? "\(decision.quality.label) · \(decision.confidenceText) confidence · \(held) s window · \(swing) Hz swing"
-                : ""
+            let conf = isDet ? (decision.active ? decision.confidence : lastConfidence) : 0
+            let qual = isDet ? (decision.active ? "\(decision.quality.label) · \(decision.confidenceText) confidence · \(String(format: "%.1f", decision.span)) s window · \(Int(decision.rangeHz.rounded())) Hz swing" : lastQualityText) : ""
             let event = endedEvent
             DispatchQueue.main.async {
                 // Frames queued before stop() (or from an earlier listening

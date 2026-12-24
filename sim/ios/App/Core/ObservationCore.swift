@@ -61,11 +61,10 @@ enum ObservationOrigin: String, Codable {
 // How sure a classification is, in plain steps. This is never a probability:
 // it comes from the firmware table grade and how much advert evidence exists.
 enum ConfidenceLevel: String, CaseIterable, Codable {
-    case exact, strong, partial, weak, unknown
+    case strong, partial, weak, unknown
 
     var label: String {
         switch self {
-        case .exact: return "Exact signature"
         case .strong: return "Strong match"
         case .partial: return "Partial match"
         case .weak: return "Weak match"
@@ -75,7 +74,6 @@ enum ConfidenceLevel: String, CaseIterable, Codable {
 
     var short: String {
         switch self {
-        case .exact: return "EXACT"
         case .strong: return "STRONG"
         case .partial: return "PARTIAL"
         case .weak: return "WEAK"
@@ -86,7 +84,6 @@ enum ConfidenceLevel: String, CaseIterable, Codable {
     // Higher means more evidence. Used only to order levels.
     var rank: Int {
         switch self {
-        case .exact: return 5
         case .strong: return 4
         case .partial: return 3
         case .weak: return 2
@@ -131,7 +128,6 @@ enum ClassificationScorer {
     static func score(for level: ConfidenceLevel, factorCount: Int) -> Int {
         let base: Int
         switch level {
-        case .exact: base = 92
         case .strong: base = 80
         case .partial: base = 55
         case .weak: base = 35
@@ -351,24 +347,6 @@ struct ObservationRecord: Equatable, Identifiable {
         if let title = classification?.title, !title.isEmpty { return title }
         if !category.isEmpty { return category }
         return kind.label
-    }
-}
-
-// Device address hint: which sources are real field data and which came from
-// the Tester. Tester triggers mark a short window; records written inside it
-// are stored with origin "test" and kept out of profiles.
-enum TesterMarker {
-    static let key = "testerTriggerAt"
-    static let window: TimeInterval = 30
-
-    static func mark(now: Date = Date()) {
-        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: key)
-    }
-
-    static func recent(now: Date = Date()) -> Bool {
-        let stamp = UserDefaults.standard.double(forKey: key)
-        guard stamp > 0 else { return false }
-        return now.timeIntervalSince1970 - stamp < window
     }
 }
 
