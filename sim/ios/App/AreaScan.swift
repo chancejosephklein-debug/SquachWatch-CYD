@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import SwiftUI
-import CoreLocation
 
 // The area scan: every flagged Bluetooth device (FLOCK, AXON, META, SKIMMER,
 // RAVEN, ALPR...) Squatcher hears while scanning, saved with the phone's
@@ -32,6 +31,13 @@ struct AreaSighting: Identifiable, Codable, Equatable {
         if !heading.isEmpty { return heading }
         return type
     }
+
+    // FLOCK, AXON, META, SKIMMER, RAVEN, ALPR, DRONE, CAMERA, RING and HACKER
+    // count as surveillance gear; speakers (LISTENER), tags and beacons do not.
+    static let surveillanceTypes: Set<String> = [
+        "FLOCK", "AXON", "META", "SKIMMER", "RAVEN", "ALPR", "DRONE", "CAMERA", "RING", "HACKER",
+    ]
+    var surveillance: Bool { AreaSighting.surveillanceTypes.contains(type) }
 }
 
 // Keeps the area sightings in memory and in Documents/SquachWatch-Logs/
@@ -42,8 +48,10 @@ final class AreaSightingsStore: ObservableObject {
 
     static let maxSightings = 500
     // The same device heard again within this distance of a saved sighting
-    // updates that sighting instead of adding a new one.
-    static let mergeMeters = 75.0
+    // updates that sighting instead of adding a new one. A drive-by is heard
+    // many times over a few seconds, so 600 m merges the whole pass into one
+    // row, while the same device heard in another part of town gets a new row.
+    static let mergeMeters = 600.0
 
     let fileURL: URL
     private let queue = DispatchQueue(label: "com.squachwatch.area", qos: .utility)
@@ -185,11 +193,17 @@ enum AreaGeo {
     // "35 m", "420 m", "1.2 km", "12 km".
     static func distanceText(_ meters: Double) -> String {
         if meters < 10 { return "\(Int(meters.rounded())) m" }
-        if meters < 1000 { return "\(Int((meters / 10).rounded()) * 10) m" }
+        if meters < 995 { return "\(Int((meters / 10).rounded()) * 10) m" }
         let km = meters / 1000
-        if km < 10 { return String(format: "%.1f km", km) }
+        if km < 9.95 { return String(format: "%.1f km", km) }
         return "\(Int(km.rounded())) km"
     }
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMM d")
+        return formatter
+    }()
 
     // "just now", "4 min ago", "2 h ago", "Dec 23".
     static func ageText(_ date: Date) -> String {
@@ -199,9 +213,7 @@ enum AreaGeo {
         if minutes < 60 { return "\(minutes) min ago" }
         let hours = minutes / 60
         if hours < 24 { return "\(hours) h ago" }
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("MMM d")
-        return formatter.string(from: date)
+        return dayFormatter.string(from: date)
     }
 }
 
@@ -230,6 +242,19 @@ enum AreaRadius: Int, CaseIterable, Identifiable {
     var meters: Double? { self == .all ? nil : Double(rawValue) }
 }
 
+// What the area list shows: surveillance gear, or every firmware match
+// (which adds speakers, tags and beacons).
+enum AreaScope: String, CaseIterable, Identifiable {
+    case surveillance = "Surveillance"
+    case all = "All matches"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+    var accessibilityTitle: String {
+        self == .all ? "Show every firmware match, including tags, beacons and speakers" : "Show surveillance matches only"
+    }
+}
+
 // The sighting a finger opened on the area list.
 struct AreaPick: Identifiable {
     let sighting: AreaSighting
@@ -244,6 +269,7 @@ struct AreaScanSection: View {
     @ObservedObject var location: LocationManager
     let scanning: Bool
     @AppStorage("areaRadiusMeters") private var radiusRaw: Int = 1000
+    @AppStorage("areaScopeAll") private var scopeAll = false
     @State private var picked: AreaPick?
     @State private var confirmClear = false
 
@@ -257,6 +283,12 @@ struct AreaScanSection: View {
 
     private var radius: AreaRadius { AreaRadius(rawValue: radiusRaw) ?? .km1 }
 
+    private var scope: AreaScope { scopeAll ? .all : .surveillance }
+
+    private func inScope(_ sighting: AreaSighting) -> Bool {
+        scope == .all || sighting.surveillance
+    }
+
     private var here: (lat: Double, lon: Double)? {
         guard let lat = location.latitude, let lon = location.longitude else { return nil }
         return (lat, lon)
@@ -267,11 +299,12 @@ struct AreaScanSection: View {
     private var hits: [Hit] {
         guard let here = here else {
             return area.sightings
+                .filter(inScope)
                 .sorted { $0.lastSeen > $1.lastSeen }
                 .map { Hit(sighting: $0, distance: nil) }
         }
         var out: [Hit] = []
-        for sighting in area.sightings {
+        for sighting in area.sightings where inScope(sighting) {
             let d = AreaGeo.distance(lat1: here.lat, lon1: here.lon, lat2: sighting.lat, lon2: sighting.lon)
             if let limit = radius.meters, d > limit { continue }
             out.append(Hit(sighting: sighting, distance: d))
@@ -285,9 +318,9 @@ struct AreaScanSection: View {
         return out
     }
 
-    private var scanningColor: Color {
+    private func scanningColor(_ all: [Hit]) -> Color {
         if here == nil { return Theme.textTertiary }
-        if !hits.isEmpty { return Theme.mint }
+        if !all.isEmpty { return Theme.mint }
         return scanning ? Theme.sky : Theme.textTertiary
     }
 
@@ -304,68 +337,11 @@ struct AreaScanSection: View {
                 .foregroundColor(.white)
                 .padding(.horizontal, 4)
             radiusBar
-            Panel {
-                HStack(alignment: .center, spacing: 12) {
-                    Circle()
-                        .fill(scanningColor)
-                        .frame(width: 8, height: 8)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(statusTitle(all))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(statusSubtitle)
-                            .font(.footnote)
-                            .foregroundColor(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 6)
-                    StatusChip(text: scanning ? "SCANNING" : "PAUSED", color: scanning ? Theme.mint : Theme.amber)
-                }
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.vertical, 13)
-                if !shown.isEmpty {
-                    RowDivider()
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { item in
-                        if item.offset > 0 { RowDivider() }
-                        Button {
-                            picked = AreaPick(sighting: item.element.sighting)
-                        } label: {
-                            row(item.element)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(item.element.sighting.type), \(item.element.sighting.displayName), \(whereLine(item.element)). Show all details")
-                        .accessibilityHint("Shows where it was heard, its position and why it was flagged.")
-                    }
-                }
-            }
-            if all.count > shown.count {
-                Text("Nearest \(shown.count) of \(all.count) in this radius. Pick a smaller radius to narrow the list.")
-                    .font(.footnote)
-                    .foregroundColor(Theme.textSecondary)
-                    .padding(.horizontal, 4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !area.sightings.isEmpty {
-                Button {
-                    confirmClear = true
-                } label: {
-                    Label("Clear saved area list", systemImage: "trash")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(Theme.coral)
-                        .padding(.horizontal, 4)
-                        .frame(height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear the saved area list")
-            }
-            Text("Bluetooth reaches tens of metres, not a kilometre, so no scan can sweep a 1 km circle from where you stand. This list keeps every flagged device Squatcher hears (FLOCK, SKIMMER, AXON, META and the other firmware matches), with the phone's position at that moment, inside the radius you pick from where you are now. As you drive and scan, new catches join the list. Keep Squatcher open in front while you drive: iPhone stops Bluetooth scans in the background.")
-                .font(.footnote)
-                .foregroundColor(Theme.textTertiary)
-                .padding(.horizontal, 4)
-                .fixedSize(horizontal: false, vertical: true)
+            scopeBar
+            listPanel(all: all, shown: shown)
+            overflowNote(all: all, shown: shown)
+            clearButton
+            footnote
         }
         .sheet(item: $picked) { pick in
             AreaSightingDetailView(sighting: pick.sighting, here: here) {
@@ -380,6 +356,86 @@ struct AreaScanSection: View {
         } message: {
             Text("This erases area-sightings.json. New scans add to the list again.")
         }
+    }
+
+    private func listPanel(all: [Hit], shown: [Hit]) -> some View {
+        Panel {
+            statusRow(all: all)
+            if !shown.isEmpty {
+                RowDivider()
+                ForEach(Array(shown.enumerated()), id: \.element.id) { item in
+                    if item.offset > 0 { RowDivider() }
+                    Button {
+                        picked = AreaPick(sighting: item.element.sighting)
+                    } label: {
+                        row(item.element)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(item.element.sighting.type), \(item.element.sighting.displayName), \(whereLine(item.element)). Show all details")
+                    .accessibilityHint("Shows where it was heard, its position and why it was flagged.")
+                }
+            }
+        }
+    }
+
+    private func statusRow(all: [Hit]) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Circle()
+                .fill(scanningColor(all))
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(statusTitle(all))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(statusSubtitle)
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            StatusChip(text: scanning ? "SCANNING" : "PAUSED", color: scanning ? Theme.mint : Theme.amber)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 13)
+    }
+
+    @ViewBuilder
+    private func overflowNote(all: [Hit], shown: [Hit]) -> some View {
+        if all.count > shown.count {
+            Text("Nearest \(shown.count) of \(all.count) in this radius. Pick a smaller radius to narrow the list.")
+                .font(.footnote)
+                .foregroundColor(Theme.textSecondary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var clearButton: some View {
+        if !area.sightings.isEmpty {
+            Button {
+                confirmClear = true
+            } label: {
+                Label("Clear saved area list", systemImage: "trash")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.coral)
+                    .padding(.horizontal, 4)
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear the saved area list")
+        }
+    }
+
+    private var footnote: some View {
+        Text("Bluetooth reaches tens of metres, not a kilometre, so no scan can sweep a 1 km circle from where you stand. This list keeps every flagged device Squatcher hears (FLOCK, SKIMMER, AXON, META and the other firmware matches), with the phone's position at that moment, inside the radius you pick from where you are now. As you drive and scan, new catches join the list. Surveillance leaves out speakers, tags and beacons; All matches shows those too. Keep Squatcher open in front while you drive: iPhone stops Bluetooth scans in the background.")
+            .font(.footnote)
+            .foregroundColor(Theme.textTertiary)
+            .padding(.horizontal, 4)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func statusTitle(_ all: [Hit]) -> String {
@@ -427,6 +483,35 @@ struct AreaScanSection: View {
             .padding(.horizontal, 2)
         }
         .accessibilityLabel("Radius around you")
+    }
+
+    private var scopeBar: some View {
+        HStack(spacing: 8) {
+            Text("Show")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Theme.textTertiary)
+                .padding(.leading, 4)
+            ForEach(AreaScope.allCases) { option in
+                let selected = option == scope
+                Button {
+                    scopeAll = (option == .all)
+                } label: {
+                    Text(option.title)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(selected ? Color(red: 0.04, green: 0.09, blue: 0.08) : .white)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(selected ? Theme.sky : Theme.panel, in: Capsule())
+                        .overlay(Capsule().stroke(selected ? Theme.sky : Theme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.accessibilityTitle)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
+        .accessibilityLabel("What the area list shows")
     }
 
     private func row(_ hit: Hit) -> some View {

@@ -106,19 +106,27 @@ struct ScanWifiDevice: Identifiable, Equatable {
     var displayName: String { name.isEmpty ? address : name }
 
     // Why the row is flagged, rebuilt from the scan file columns (the live row
-    // carries the exact rule that matched).
+    // carries the exact rule that matched). Camera port matches have no
+    // firmware device page, so they are named from the evidence they leave.
     var whyFlagged: String {
         guard flagged else { return "" }
+        let ev = evidence.lowercased()
         var parts: [String] = []
         if !heading.isEmpty {
             parts.append("The firmware's Wi-Fi rules matched this device (device page \(heading))")
-        } else if !vendor.isEmpty {
-            parts.append("Matched \(vendor) in what the device said about itself")
+        } else if ev.contains("rtsp port open") {
+            parts.append("RTSP port open")
+        } else if ev.contains("37777") {
+            parts.append("Dahua camera port 37777 open")
+        } else if ev.contains("34567") {
+            parts.append("XMeye / DVR port 34567 open")
+        } else if !vendor.isEmpty && vendor != type {
+            parts.append("Brand word \"\(vendor)\" matched in what the device said about itself")
         } else {
             parts.append("Flagged as \(type)")
         }
         if !conf.isEmpty { parts.append(conf) }
-        if !evidence.isEmpty { parts.append(evidence) }
+        if !evidence.isEmpty && parts.first != evidence { parts.append(evidence) }
         return parts.joined(separator: " · ")
     }
     var serviceList: [String] {

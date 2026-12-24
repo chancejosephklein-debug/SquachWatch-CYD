@@ -1014,6 +1014,7 @@ enum WifiLanClassifier {
                     conf = rule.conf
                     kind = rule.kind
                     reason = "Brand word \"\(rule.label)\" matched in what the device said about itself"
+                    break
                 }
             }
         }
