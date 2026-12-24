@@ -102,7 +102,7 @@ final class AlertCenter: ObservableObject {
     // SirenDetector found a siren tone.
     func sirenDetected(pattern: String, level: Double) {
         guard AlertCenter.bool(FieldKeys.sirenCallout, default: true) else { return }
-        impact.notificationOccurred(.warning)
+        impact.impactOccurred()
         let loud = level > -16 ? "Close" : (level > -28 ? "Near" : "Far")
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Siren detected. \(pattern). \(loud).")
