@@ -134,7 +134,7 @@ check("profile label uses latest name", bleProfile?.label == "Flock-1", "\(blePr
 check("profile best rssi and level", bleProfile?.bestRssi == -70 && bleProfile?.bestLevel == .strong)
 check("test rows excluded from profiles", !profiles.contains { $0.key.contains("Y") })
 check("records without address excluded", !profiles.contains { $0.key.contains("legacy") })
-check("wifi host profile built", profiles.contains { $0.key == "wifi:10.0.0.5" && $0.kind == .wifiHost })
+check("wifi host profile built", profiles.contains { $0.key == "wifi_host:10.0.0.5" && $0.kind == .wifiHost })
 check("profiles sorted by last seen", profiles == profiles.sorted { $0.lastSeen > $1.lastSeen })
 check("profile id is deterministic", ProfileBuilder.build(from: [p1, p2]).first?.id == bleProfile?.id)
 
