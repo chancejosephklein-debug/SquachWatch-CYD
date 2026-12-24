@@ -158,7 +158,7 @@ struct LogDetailView: View {
 
     private var whenPanel: some View {
         Panel {
-            sectionHeader("When")
+            DetailSectionHeader("When")
             if let when = entry.when {
                 detailRow("Date", DetectionLogStore.longDate(when))
                 RowDivider()
@@ -175,7 +175,7 @@ struct LogDetailView: View {
 
     private var devicePanel: some View {
         Panel {
-            sectionHeader("Device")
+            DetailSectionHeader("Device")
             if let info = info, !info.title.isEmpty {
                 detailRow("Kind", info.title)
                 RowDivider()
@@ -198,7 +198,7 @@ struct LogDetailView: View {
 
     private var signalPanel: some View {
         Panel {
-            sectionHeader("Signal")
+            DetailSectionHeader("Signal")
             detailRow("RSSI", "\(entry.rssi) dBm", mono: true, note: "Signal strength in dBm. Closer to zero is stronger; more negative is farther.")
             RowDivider()
             detailRow("Channel", channelValue, mono: true, note: channelNote)
@@ -207,7 +207,7 @@ struct LogDetailView: View {
 
     private var wherePanel: some View {
         Panel {
-            sectionHeader("Where")
+            DetailSectionHeader("Where")
             if entry.hasLocation {
                 detailRow("Latitude", entry.lat, mono: true)
                 RowDivider()
@@ -222,7 +222,7 @@ struct LogDetailView: View {
 
     private var sourcePanel: some View {
         Panel {
-            sectionHeader("In the log file")
+            DetailSectionHeader("In the log file")
             detailRow("File", fileName, mono: true)
             RowDivider()
             detailRow("Line", "\(entry.id)", mono: true)
@@ -235,9 +235,6 @@ struct LogDetailView: View {
 
     // Small caps section title with the hairline under it, as one child, so
     // the panels stay well inside SwiftUI's ten-child ViewBuilder limit.
-    private func sectionHeader(_ text: String) -> some View {
-        DetailSectionHeader(text)
-    }
 
     private func detailRow(_ label: String, _ value: String, mono: Bool = false, note: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {

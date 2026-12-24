@@ -630,7 +630,7 @@ struct AreaSightingDetailView: View {
     private var flagPanel: some View {
         Panel {
             VStack(spacing: 0) {
-                sectionHeader("Why it was flagged")
+                DetailSectionHeader("Why it was flagged")
                 ScanDetailRow(
                     label: "Match",
                     value: "The firmware's BLE signature tables matched this device"
@@ -665,7 +665,7 @@ struct AreaSightingDetailView: View {
 
     private var wherePanel: some View {
         Panel {
-            sectionHeader("Where")
+            DetailSectionHeader("Where")
             if let here = here {
                 ScanDetailRow(
                     label: "From you now",
@@ -725,7 +725,7 @@ struct AreaSightingDetailView: View {
 
     private var whenPanel: some View {
         Panel {
-            sectionHeader("When")
+            DetailSectionHeader("When")
             ScanDetailRow(
                 label: "First heard",
                 value: "\(DetectionLogStore.longDate(sighting.firstSeen)) · \(DetectionLogStore.zonedTime(sighting.firstSeen))",
@@ -742,7 +742,7 @@ struct AreaSightingDetailView: View {
 
     private var signalPanel: some View {
         Panel {
-            sectionHeader("Device and signal")
+            DetailSectionHeader("Device and signal")
             ScanDetailRow(label: "Type code", value: sighting.type, mono: true, first: true)
             ScanDetailRow(label: "Device page", value: sighting.heading.isEmpty ? "None" : sighting.heading)
             ScanDetailRow(label: "Vendor label", value: sighting.vendor.isEmpty ? "None" : sighting.vendor)
@@ -756,7 +756,7 @@ struct AreaSightingDetailView: View {
 
     private var savedPanel: some View {
         Panel {
-            sectionHeader("Saved")
+            DetailSectionHeader("Saved")
             ScanDetailRow(
                 label: "File",
                 value: "area-sightings.json",
@@ -767,7 +767,4 @@ struct AreaSightingDetailView: View {
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        DetailSectionHeader(text)
-    }
 }

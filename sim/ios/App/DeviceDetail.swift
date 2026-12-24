@@ -250,8 +250,12 @@ struct DeviceLostView: View {
                             .padding(.horizontal, 18)
                             .frame(height: 44)
                             .background(Theme.amber.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Theme.amber.opacity(0.35), lineWidth: 1)
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressButtonStyle(scale: 0.97))
                     .accessibilityLabel("Stop tracking this device")
                     .padding(.top, 4)
                 }

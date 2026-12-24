@@ -35,7 +35,7 @@ struct ContentView: View {
                     fullScreen(insets: safe.safeAreaInsets)
                 } else {
                     TabView(selection: $selectedTab) {
-                        WatchTab(model: model, screen: safe.size) {
+                        WatchTab(model: model, screen: safe.size, active: selectedTab == .watch) {
                             setFullScreen(true)
                         }
                         .tabItem { Label("Watch", systemImage: "binoculars.fill") }
@@ -43,7 +43,7 @@ struct ContentView: View {
                         LogTab()
                             .tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
                             .tag(AppTab.log)
-                        LookTab(engine: model.engine, screen: safe.size)
+                        LookTab(engine: model.engine, screen: safe.size, active: selectedTab == .look)
                             .tabItem { Label("Look", systemImage: "pawprint.fill") }
                             .tag(AppTab.look)
                         TesterTab(engine: model.engine) {
@@ -62,7 +62,6 @@ struct ContentView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
         .statusBarHidden(isFullScreen)
         .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
         .onAppear {
@@ -164,7 +163,7 @@ private struct AlertBannerOverlay: View {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.bold))
                     }
-                    .foregroundColor(Color(red: 0.11, green: 0.05, blue: 0.07))
+                    .foregroundColor(Theme.onAlert)
                     .padding(.horizontal, 14)
                     .frame(height: 40)
                     .background(Theme.coral, in: Capsule())

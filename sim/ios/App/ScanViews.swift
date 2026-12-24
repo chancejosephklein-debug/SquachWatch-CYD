@@ -86,7 +86,7 @@ struct ScanCategoryBadge: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(matched ? Theme.mint : Theme.panelRaised, in: Capsule())
-            .overlay(Capsule().stroke(matched ? Theme.mint : Theme.hairline, lineWidth: 1))
+            .overlay(Capsule().stroke(matched ? Theme.mint : Theme.stroke, lineWidth: 1))
             .lineLimit(1)
     }
 }
@@ -288,7 +288,7 @@ struct ScanSessionView: View {
     private var statsPanel: some View {
         Panel {
             VStack(spacing: 0) {
-                sectionHeader("What this scan recorded")
+                DetailSectionHeader("What this scan recorded")
                 VStack(spacing: 0) {
                     ScanDetailRow(label: "Duration", value: ScanLogStore.durationText(session.durationSeconds), mono: true, first: true)
                     ScanDetailRow(label: "Adverts heard", value: session.adverts.formatted(), mono: true)
@@ -530,9 +530,6 @@ struct ScanSessionView: View {
 
     // MARK: Pieces
 
-    private func sectionHeader(_ text: String) -> some View {
-        DetailSectionHeader(text)
-    }
 }
 
 // Every detail of one device from a scan session: what the firmware calls it,
@@ -828,13 +825,10 @@ struct ScanDeviceDetailView: View {
     private func section<Content: View>(_ title: String, @ViewBuilder rows: () -> Content) -> some View {
         Panel {
             VStack(spacing: 0) {
-                sectionHeader(title)
+                DetailSectionHeader(title)
                 VStack(spacing: 0) { rows() }
             }
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        DetailSectionHeader(text)
-    }
 }

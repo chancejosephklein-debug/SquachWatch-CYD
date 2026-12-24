@@ -103,7 +103,7 @@ struct LogTab: View {
             }
             .foregroundColor(selected ? Theme.onAccent : .white)
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(height: 40)
             .background(selected ? Theme.mint : Color.clear, in: Capsule())
             .contentShape(Capsule())
         }

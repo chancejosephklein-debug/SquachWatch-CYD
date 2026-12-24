@@ -96,7 +96,7 @@ struct WifiDeviceDetailView: View {
     private var flagPanel: some View {
         Panel {
             VStack(spacing: 0) {
-                sectionHeader("Why it was flagged")
+                DetailSectionHeader("Why it was flagged")
                 ScanDetailRow(
                     label: "Match",
                     value: device.whyFlagged.isEmpty ? "Flagged as \(device.type)" : device.whyFlagged,
@@ -130,7 +130,7 @@ struct WifiDeviceDetailView: View {
 
     private var devicePanel: some View {
         Panel {
-            sectionHeader("Device")
+            DetailSectionHeader("Device")
             ScanDetailRow(
                 label: "IP address",
                 value: device.ip,
@@ -150,7 +150,7 @@ struct WifiDeviceDetailView: View {
 
     private var whenPanel: some View {
         Panel {
-            sectionHeader("When")
+            DetailSectionHeader("When")
             ScanDetailRow(
                 label: "First seen",
                 value: "\(DetectionLogStore.longDate(device.firstSeen)) · \(DetectionLogStore.zonedTime(device.firstSeen))",
@@ -165,9 +165,6 @@ struct WifiDeviceDetailView: View {
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        DetailSectionHeader(text)
-    }
 }
 
 // Detail card for one Wi-Fi device saved in a scan session file, opened by
@@ -262,7 +259,7 @@ struct ScanWifiDetailView: View {
     private var flagPanel: some View {
         Panel {
             VStack(spacing: 0) {
-                sectionHeader("Why it was flagged")
+                DetailSectionHeader("Why it was flagged")
                 ScanDetailRow(
                     label: "Match",
                     value: device.whyFlagged.isEmpty ? "Flagged as \(device.type)" : device.whyFlagged,
@@ -296,7 +293,7 @@ struct ScanWifiDetailView: View {
 
     private var devicePanel: some View {
         Panel {
-            sectionHeader("Device")
+            DetailSectionHeader("Device")
             ScanDetailRow(
                 label: "IP address",
                 value: device.address,
@@ -317,7 +314,7 @@ struct ScanWifiDetailView: View {
 
     private var whenPanel: some View {
         Panel {
-            sectionHeader("When")
+            DetailSectionHeader("When")
             ScanDetailRow(
                 label: "First seen",
                 value: timeValue(device.firstSeen),
@@ -337,9 +334,6 @@ struct ScanWifiDetailView: View {
         return "\(DetectionLogStore.longDate(date)) · \(DetectionLogStore.zonedTime(date))"
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        DetailSectionHeader(text)
-    }
 }
 
 // Open services of a Wi-Fi device: UPnP plus every port that accepted a

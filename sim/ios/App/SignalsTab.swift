@@ -240,7 +240,7 @@ struct SignalsTab: View {
     // many of each. Tap one to show only that kind; tap it again for All.
     private var categorySidebar: some View {
         let counts = bleCategoryCounts
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 2) {
             sidebarRow(title: "All", count: ble.devices.count, symbol: "square.grid.2x2.fill", selected: bleCategory == nil) {
                 bleCategory = nil
             }
@@ -271,14 +271,15 @@ struct SignalsTab: View {
                     .font(.caption2.weight(.semibold).monospacedDigit())
             }
             .foregroundColor(selected ? Theme.onAccent : .white)
-            .padding(.horizontal, 8)
-            .frame(height: 34)
+            .padding(.horizontal, 9)
+            .frame(height: 36)
             .frame(maxWidth: .infinity)
             .background(selected ? Theme.mint : Theme.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(selected ? Theme.mint : Theme.stroke, lineWidth: 1)
             )
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressButtonStyle(scale: 0.97))

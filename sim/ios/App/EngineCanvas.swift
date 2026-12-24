@@ -15,9 +15,14 @@ struct EngineCanvas: View {
     // False for a preview that only watches: touches on it are ignored, so a
     // stray finger on the Look tab cannot leave the watch on another screen.
     var interactive: Bool = true
+    // False while this canvas sits on a tab that is not on screen. An idle
+    // canvas ignores the 30 Hz frame stream, so only the visible display
+    // decodes frames and redraws.
+    var active: Bool = true
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var frame: EngineFrame?
+    @State private var visible = false
     @State private var touchActive = false
     @State private var lastX = -1
     @State private var lastY = -1
@@ -77,16 +82,26 @@ struct EngineCanvas: View {
         .accessibilityElement()
         .accessibilityLabel("SquatchWatch display")
         .accessibilityHint("Touch and drag to use the firmware screens")
-        .onAppear { frame = engine.currentFrame }
+        .onAppear {
+            visible = active
+            frame = engine.currentFrame
+        }
         .onReceive(engine.framePublisher) { update in
-            frame = update
+            if visible { frame = update }
+        }
+        .onChange(of: active) { on in
+            visible = on
+            if on { frame = engine.currentFrame }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 releaseTouch()
             }
         }
-        .onDisappear { releaseTouch() }
+        .onDisappear {
+            visible = false
+            releaseTouch()
+        }
     }
 
     private func releaseTouch() {

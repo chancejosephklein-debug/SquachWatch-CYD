@@ -15,11 +15,15 @@ enum Theme {
     static let amber = Color(red: 1.0, green: 0.70, blue: 0.36)
     static let coral = Color(red: 1.0, green: 0.42, blue: 0.54)
     static let sky = Color(red: 0.45, green: 0.76, blue: 1.0)
-    static let textSecondary = Color.white.opacity(0.60)
-    static let textTertiary = Color.white.opacity(0.38)
-    // Text and icons drawn on a mint, sky or amber fill.
+    // Footnote notes and captions use textTertiary, so it stays at or above
+    // 4.5:1 on the panel colour.
+    static let textSecondary = Color.white.opacity(0.64)
+    static let textTertiary = Color.white.opacity(0.48)
+    static let amberHi = Color(red: 1.0, green: 0.76, blue: 0.44)
+    // Text and icons drawn on a mint, sky, amber or coral fill.
     static let onAccent = Color(red: 0.03, green: 0.08, blue: 0.07)
     static let onWarm = Color(red: 0.10, green: 0.07, blue: 0.02)
+    static let onAlert = Color(red: 0.11, green: 0.05, blue: 0.07)
 }
 
 enum Metrics {
@@ -86,6 +90,35 @@ struct Panel<Content: View>: View {
                         lineWidth: 1
                     )
             )
+    }
+}
+
+// Black bezel around a firmware canvas: rounded frame, bright top edge and a
+// soft shadow underneath. Shared by the Watch tab and the Look preview.
+struct DisplayBezel<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(6)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.16), Color.white.opacity(0.04)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            )
+            .shadow(color: Color.black.opacity(0.45), radius: 16, x: 0, y: 8)
     }
 }
 
@@ -237,11 +270,13 @@ struct SmallButton: View {
 
     var body: some View {
         Button(action: action) {
+            // 36-point capsule with 4 points of clear padding around it: a
+            // 44-point touch target that still sits neatly in a row.
             Label(title, systemImage: systemImage)
                 .font(.footnote.weight(.semibold))
                 .foregroundColor(tint)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 13)
+                .frame(height: 36)
                 .background(tint.opacity(0.14), in: Capsule())
                 .overlay(Capsule().stroke(tint.opacity(0.28), lineWidth: 1))
                 .padding(.vertical, 4)
@@ -371,11 +406,12 @@ struct SelectChip: View {
                     .lineLimit(1)
             }
             .foregroundColor(selected ? Theme.onAccent : .white)
-            .padding(.horizontal, 12)
-            .frame(height: 32)
+            .padding(.horizontal, 13)
+            .frame(height: 36)
             .background(selected ? tint : Theme.panel, in: Capsule())
             .overlay(Capsule().stroke(selected ? tint : Theme.stroke, lineWidth: 1))
-            .contentShape(Capsule())
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressButtonStyle(scale: 0.96))
         .animation(.easeOut(duration: 0.14), value: selected)
@@ -405,11 +441,12 @@ struct CountChip: View {
                     .opacity(0.75)
             }
             .foregroundColor(selected ? Theme.onAccent : .white)
-            .padding(.horizontal, 11)
-            .frame(height: 32)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
             .background(selected ? Theme.mint : Theme.panel, in: Capsule())
             .overlay(Capsule().stroke(selected ? Theme.mint : Theme.stroke, lineWidth: 1))
-            .contentShape(Capsule())
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressButtonStyle(scale: 0.96))
         .animation(.easeOut(duration: 0.14), value: selected)

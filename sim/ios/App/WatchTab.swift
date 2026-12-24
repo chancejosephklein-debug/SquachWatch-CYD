@@ -11,14 +11,16 @@ struct WatchTab: View {
     @ObservedObject private var location: LocationManager
     private let wifi: WifiLanScanner
     private let screen: CGSize
+    private let active: Bool
     private let onFullScreen: () -> Void
 
-    init(model: AppModel, screen: CGSize, onFullScreen: @escaping () -> Void) {
+    init(model: AppModel, screen: CGSize, active: Bool, onFullScreen: @escaping () -> Void) {
         _engine = ObservedObject(wrappedValue: model.engine)
         _ble = ObservedObject(wrappedValue: model.ble)
         _location = ObservedObject(wrappedValue: model.location)
         self.wifi = model.wifiLan
         self.screen = screen
+        self.active = active
         self.onFullScreen = onFullScreen
     }
 
@@ -80,26 +82,14 @@ struct WatchTab: View {
 
     private func display(width: CGFloat, canvasMaxHeight: CGFloat) -> some View {
         VStack(spacing: 10) {
-            EngineCanvas(
-                engine: engine,
-                maxWidth: width - 12,
-                maxHeight: canvasMaxHeight - 12
-            )
-            .padding(6)
-            .background(Color.black)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.16), Color.white.opacity(0.04)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-            )
-            .shadow(color: Color.black.opacity(0.45), radius: 16, x: 0, y: 8)
+            DisplayBezel {
+                EngineCanvas(
+                    engine: engine,
+                    maxWidth: width - 12,
+                    maxHeight: canvasMaxHeight - 12,
+                    active: active
+                )
+            }
 
             Button {
                 onFullScreen()

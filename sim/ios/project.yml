@@ -24,7 +24,8 @@ targets:
       - path: App/AppModel.swift
       - path: App/WatchTab.swift
       - path: App/LogTab.swift
-      - path: App/LookTester.swift
+      - path: App/LookTab.swift
+      - path: App/TesterTab.swift
       - path: App/SignalsTab.swift
       - path: App/Theme.swift
       - path: App/EngineCanvas.swift
