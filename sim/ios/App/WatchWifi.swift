@@ -3,7 +3,8 @@ import SwiftUI
 // Wi-Fi scan on the Watch tab: the same live scan of the joined network as the
 // Signals tab, right under the live Bluetooth display. It runs with every
 // Squatcher scan. Flagged devices (FLOCK, AXON, CAMERA...) show first; the
-// first three show here and All opens the rest of the list.
+// first three show here and All opens the rest of the list. The card uses the
+// shared Section layout so its heading and footnote match the other tabs.
 struct WatchWifiCard: View {
     @ObservedObject var wifi: WifiLanScanner
 
@@ -40,7 +41,7 @@ struct WatchWifiCard: View {
                     }
                 }
             }
-            NoteText("Scans the Wi-Fi network this iPhone is joined to, with every Squatcher scan: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring Wi-Fi networks.")
+            NoteText("Checks only the Wi-Fi network this iPhone is joined to: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring networks.")
         }
         .sheet(item: $picked) { pick in
             // Look the device up again on every redraw so an open card stays

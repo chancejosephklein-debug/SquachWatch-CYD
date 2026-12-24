@@ -357,25 +357,28 @@ struct DriveReportView: View {
             SectionHeader(icon: "list.clipboard", tint: Theme.mint, title: "Reporting center", trailing: reportFormat.title)
             Panel {
                 VStack(alignment: .leading, spacing: 8) {
+                    PanelLabel("Report kind")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(ReportKind.allCases) { kind in
                                 SelectChip(title: kind.title, systemImage: kind.symbol, selected: reportKind == kind) {
                                     kindRaw = kind.rawValue
                                 }
+                                .accessibilityAddTraits(reportKind == kind ? [.isSelected] : [])
                             }
                         }
                         .padding(.horizontal, 2)
                     }
                     HStack(spacing: 8) {
                         Text("FORMAT")
-                            .font(.system(size: 10, weight: .bold))
-                            .tracking(0.7)
-                            .foregroundColor(Theme.textTertiary)
+                            .font(.system(size: 11, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundColor(Theme.textSecondary)
                         ForEach(ReportFormat.allCases) { format in
                             SelectChip(title: format.title, selected: reportFormat == format) {
                                 formatRaw = format.rawValue
                             }
+                            .accessibilityAddTraits(reportFormat == format ? [.isSelected] : [])
                         }
                         Spacer(minLength: 6)
                         if building {

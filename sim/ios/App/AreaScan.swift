@@ -331,16 +331,32 @@ struct AreaScanSection: View {
     var body: some View {
         let all = hits
         let shown = Array(all.prefix(AreaScanSection.maxRows))
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: Spacing.sm) {
             SectionHeader(
                 icon: "scope",
                 tint: Theme.mint,
                 title: "Area scan · flagged Bluetooth devices",
                 trailing: area.sightings.isEmpty ? nil : "\(area.sightings.count) saved"
             )
-            radiusBar
-            scopeBar
-            listPanel(all: all, shown: shown)
+            Panel {
+                controls
+                RowDivider()
+                statusRow(all: all)
+                if !shown.isEmpty {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { item in
+                        RowDivider()
+                        Button {
+                            picked = AreaPick(sighting: item.element.sighting)
+                        } label: {
+                            row(item.element)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowButtonStyle())
+                        .accessibilityLabel("\(item.element.sighting.type), \(item.element.sighting.displayName), \(whereLine(item.element)). Show all details")
+                        .accessibilityHint("Shows where it was heard, its position and why it was flagged.")
+                    }
+                }
+            }
             overflowNote(all: all, shown: shown)
             clearButton
             footnote
@@ -361,25 +377,48 @@ struct AreaScanSection: View {
         }
     }
 
-    private func listPanel(all: [Hit], shown: [Hit]) -> some View {
-        Panel {
-            statusRow(all: all)
-            if !shown.isEmpty {
-                RowDivider()
-                ForEach(Array(shown.enumerated()), id: \.element.id) { item in
-                    if item.offset > 0 { RowDivider() }
-                    Button {
-                        picked = AreaPick(sighting: item.element.sighting)
-                    } label: {
-                        row(item.element)
-                            .contentShape(Rectangle())
+    // Radius and scope pickers inside the panel, with small caps labels so
+    // they read like the control blocks on Radar and in the Log report.
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PanelLabel("Radius from you")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(AreaRadius.allCases) { option in
+                        SelectChip(
+                            title: option.title,
+                            systemImage: "scope",
+                            selected: option == radius,
+                            tint: Theme.mint
+                        ) {
+                            radiusRaw = option.rawValue
+                        }
+                        .accessibilityLabel(option == .all ? "Any distance" : "Radius \(option.title)")
+                        .accessibilityAddTraits(option == radius ? [.isSelected] : [])
                     }
-                    .buttonStyle(RowButtonStyle())
-                    .accessibilityLabel("\(item.element.sighting.type), \(item.element.sighting.displayName), \(whereLine(item.element)). Show all details")
-                    .accessibilityHint("Shows where it was heard, its position and why it was flagged.")
                 }
+                .padding(.horizontal, 2)
             }
+            .accessibilityLabel("Radius around you")
+            HStack(spacing: 8) {
+                Text("SHOW")
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundColor(Theme.textSecondary)
+                ForEach(AreaScope.allCases) { option in
+                    SelectChip(title: option.title, selected: option == scope, tint: Theme.sky) {
+                        scopeAll = (option == .all)
+                    }
+                    .accessibilityLabel(option.accessibilityTitle)
+                    .accessibilityAddTraits(option == scope ? [.isSelected] : [])
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityLabel("What the area list shows")
         }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
     }
 
     private func statusRow(all: [Hit]) -> some View {
@@ -442,7 +481,7 @@ struct AreaScanSection: View {
     }
 
     private var footnote: some View {
-        NoteText("Bluetooth reaches tens of metres, not a kilometre, so no scan can sweep a 1 km circle from where you stand. This list keeps every flagged device Squatcher hears (FLOCK, SKIMMER, AXON, META and the other firmware matches), with the phone's position at that moment, inside the radius you pick from where you are now. As you drive and scan, new catches join the list. Surveillance leaves out speakers, tags and beacons; All matches shows those too. Keep Squatcher open in front while you drive: iPhone stops Bluetooth scans in the background.")
+        NoteText("Bluetooth reaches tens of metres, not a kilometre, so no scan can sweep a 1 km circle from where you stand. This list keeps every flagged device Squatcher hears while you drive and scan, with the phone's position at that moment, filtered by the radius from where you are now. Surveillance leaves out speakers, tags and beacons; All matches shows them too.")
     }
 
     private func statusTitle(_ all: [Hit]) -> String {
@@ -458,46 +497,6 @@ struct AreaScanSection: View {
             return "Saved catches appear here as you drive and scan."
         }
         return "\(area.sightings.count) saved · new catches join while you drive and scan"
-    }
-
-    private var radiusBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(AreaRadius.allCases) { option in
-                    SelectChip(
-                        title: option.title,
-                        systemImage: "scope",
-                        selected: option == radius,
-                        tint: Theme.mint
-                    ) {
-                        radiusRaw = option.rawValue
-                    }
-                    .accessibilityLabel(option == .all ? "Any distance" : "Radius \(option.title)")
-                    .accessibilityAddTraits(option == radius ? [.isSelected] : [])
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .accessibilityLabel("Radius around you")
-    }
-
-    private var scopeBar: some View {
-        HStack(spacing: 8) {
-            Text("Show")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(Theme.textTertiary)
-                .padding(.leading, 4)
-            ForEach(AreaScope.allCases) { option in
-                SelectChip(title: option.title, selected: option == scope, tint: Theme.sky) {
-                    scopeAll = (option == .all)
-                }
-                .accessibilityLabel(option.accessibilityTitle)
-                .accessibilityAddTraits(option == scope ? [.isSelected] : [])
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 2)
-        .accessibilityLabel("What the area list shows")
     }
 
     private func row(_ hit: Hit) -> some View {

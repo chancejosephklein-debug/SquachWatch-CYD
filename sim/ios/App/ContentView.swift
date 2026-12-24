@@ -1,15 +1,15 @@
 import SwiftUI
 import UIKit
 
-// Squatcher: a five-tab shell around the SquatchWatch-CYD firmware engine.
-//   Watch   - live firmware display, full screen and an instrument readout
-//   Log     - detections and scan logs, plus the drive report and storage
+// Squatcher: a five-tab shell around the SquatchWatch-CYD firmware engine,
+// ordered from live display to records to the character:
+//   Watch   - live firmware display, full screen and the field status board
 //   Radar   - siren listener, flagged Bluetooth scope, field controls and a
-//             pre-drive check (the Tester opens from here as a sheet)
+//             pre-drive check (Diagnostics / the Tester opens from here)
+//   Signals - nearby Bluetooth devices, the area list of flagged devices and
+//             the Wi-Fi scan of the joined network
+//   Log     - detections, scan logs, the reporting center and storage
 //   Look    - the character, his outfit and the holiday overlay
-//   Signals - the area list of flagged BLE devices inside a radius around the
-//             phone, nearby BLE devices by category, location, the local
-//             network, and the live Wi-Fi scan of the joined network
 // The stores live in AppModel above the tabs, so they keep running while the
 // user moves between tabs. Each tab is its own view and watches only the
 // stores it shows, so a busy scanner redraws its own tab, not all five.
@@ -43,18 +43,18 @@ struct ContentView: View {
                         }
                         .tabItem { Label("Watch", systemImage: "binoculars.fill") }
                         .tag(AppTab.watch)
-                        LogTab(model: model)
-                            .tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
-                            .tag(AppTab.log)
                         RadarTab(model: model) { showTester = true }
                             .tabItem { Label("Radar", systemImage: "scope") }
                             .tag(AppTab.radar)
-                        LookTab(engine: model.engine, screen: safe.size, active: selectedTab == .look)
-                            .tabItem { Label("Look", systemImage: "pawprint.fill") }
-                            .tag(AppTab.look)
                         SignalsTab(model: model)
                             .tabItem { Label("Signals", systemImage: "antenna.radiowaves.left.and.right") }
                             .tag(AppTab.signals)
+                        LogTab(model: model)
+                            .tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
+                            .tag(AppTab.log)
+                        LookTab(engine: model.engine, screen: safe.size, active: selectedTab == .look)
+                            .tabItem { Label("Look", systemImage: "pawprint.fill") }
+                            .tag(AppTab.look)
                     }
                     .tint(Theme.mint)
                     .overlay(alignment: .top) {

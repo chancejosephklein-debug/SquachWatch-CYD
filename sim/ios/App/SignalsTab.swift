@@ -34,9 +34,10 @@ private enum BleSort: String, CaseIterable, Identifiable {
     }
 }
 
-// Signals tab: Bluetooth and location state, the area list of flagged BLE
-// devices inside a radius, nearby Bluetooth devices by category, the local
-// network and the live Wi-Fi scan of the joined network. It watches the BLE
+// Signals tab: the observation workstation. Bluetooth and location state,
+// the nearby Bluetooth table (category sidebar, search, flagged filter and
+// sort), the area list of flagged devices inside a radius, and the Wi-Fi scan
+// of the joined network with the local network devices. It watches the BLE
 // scanner, location, local network, Wi-Fi scanner and area list; nothing here
 // redraws the other tabs.
 struct SignalsTab: View {
@@ -68,15 +69,11 @@ struct SignalsTab: View {
     var body: some View {
         PageScroll {
             PageHeader(title: "Signals", subtitle: "Nearby Bluetooth, area catches and this network.")
-            Panel {
-                bleRow
-                RowDivider()
-                locationRow
-            }
-            areaScanSection
+            sensorPanel
             nearbyBleSection
+            areaScanSection
             wifiSection
-            NoteText("Engine 1.56.0 · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
+            NoteText("Engine \(AppInfo.firmware) · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
         }
         .onAppear { localNet.start() }
         .onDisappear { localNet.stop() }
@@ -94,7 +91,17 @@ struct SignalsTab: View {
         }
     }
 
-    // MARK: Bluetooth and location rows
+    // MARK: Sensors
+
+    // Bluetooth and location state, one row each, with the action that state
+    // needs: Pause or Resume for Bluetooth, Open Settings when access is off.
+    private var sensorPanel: some View {
+        Panel {
+            bleRow
+            RowDivider()
+            locationRow
+        }
+    }
 
     private enum BleMode {
         case scanning
@@ -120,7 +127,7 @@ struct SignalsTab: View {
     private var bleSubtitle: String {
         guard ble.poweredOn else { return ble.stateText }
         let count = ble.adverts.formatted()
-        return ble.scanning ? "Scanning · \(count) adverts" : "Paused · \(count) adverts"
+        return ble.scanning ? "Scanning · \(count) adverts · \(ble.devices.count) groups" : "Paused · \(count) adverts · \(ble.devices.count) groups"
     }
 
     private var bleRow: some View {
@@ -221,7 +228,7 @@ struct SignalsTab: View {
     }
 
     private var nearbyBleSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             SectionHeader(
                 icon: "dot.radiowaves.left.and.right",
                 tint: Theme.sky,
@@ -232,40 +239,33 @@ struct SignalsTab: View {
                 trackedButton(id: trackedId)
             }
             if ble.devices.isEmpty {
-                EmptyStateCard(
-                    icon: "dot.radiowaves.left.and.right",
-                    title: ble.poweredOn ? "Nothing heard yet" : "Bluetooth is not scanning",
-                    text: "Names appear here as devices advertise around you. iPhone hides the real Bluetooth address, so each device gets a private ID.",
-                    tint: Theme.sky
-                )
+                Panel { emptyNearby }
             } else {
                 nearbyFilterBar
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
                     categorySidebar
-                    Panel {
-                        if filteredDevices.isEmpty {
-                            Text(bleFlaggedOnly || !bleQuery.isEmpty ? "No devices match this filter right now." : "None of these in range right now.")
-                                .font(.footnote)
-                                .foregroundColor(Theme.textSecondary)
-                                .padding(Metrics.rowPadding)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            LazyVStack(spacing: 0) {
-                                ForEach(Array(filteredDevices.enumerated()), id: \.element.id) { item in
-                                    if item.offset > 0 { RowDivider() }
-                                    deviceRow(item.element)
-                                }
-                            }
-                        }
-                    }
+                    nearbyTable
                 }
             }
-            NoteText("Mint labels (FLOCK, AXON, META, SKIMMER, AIRTAG...) come from the firmware's own device lists, the same labels the Log tab uses; the text beside one is the device page heading. Phones and the other kinds come from the device name and the shape of its advert.")
-            NoteText("Scanning runs on every tab while Squatcher is open, and the screen stays on. Keep Squatcher in front while you drive: iOS stops Bluetooth scans in the background. Every device heard is saved in the scan log under Log > Scans.")
+            NoteText("Mint labels (FLOCK, AXON, META, SKIMMER, AIRTAG...) come from the firmware's device lists. iPhone hides the real Bluetooth address, so each device gets a private ID. Scanning stops when Squatcher is in the background.")
         }
     }
 
-    // Search field and the Flagged chip above the nearby list.
+    private var emptyNearby: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(ble.poweredOn ? "Nothing heard yet" : "Bluetooth is not scanning")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+            Text("Names appear here as devices advertise around you. iPhone hides the real Bluetooth address, so each device gets a private ID.")
+                .font(.footnote)
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Metrics.rowPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // Search field, Flagged chip and sort menu on one row above the table.
     private var nearbyFilterBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
@@ -330,7 +330,7 @@ struct SignalsTab: View {
         }
     }
 
-    // The tracked device at a glance, above the list: name, live signal and
+    // The tracked device at a glance, above the table: name, live signal and
     // whether it is strong enough to make the iPhone vibrate. Tap it for the
     // full device card. It also shows when the device is out of range.
     private func trackedButton(id: String) -> some View {
@@ -382,25 +382,25 @@ struct SignalsTab: View {
                 }
             }
         }
-        .frame(width: 116, alignment: .leading)
+        .frame(width: 112, alignment: .leading)
     }
 
     private func sidebarRow(title: String, count: Int, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .font(.caption2.weight(.semibold))
-                    .frame(width: 15)
+                    .frame(width: 14)
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.72)
                 Spacer(minLength: 2)
                 Text("\(count)")
                     .font(.caption2.weight(.semibold).monospacedDigit())
             }
             .foregroundColor(selected ? Theme.onAccent : .white)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .frame(height: 36)
             .frame(maxWidth: .infinity)
             .background(selected ? Theme.mint : Theme.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -417,15 +417,48 @@ struct SignalsTab: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
+    // The observation table: a fixed column header, then one row per device.
+    private var nearbyTable: some View {
+        Panel {
+            HStack(spacing: 6) {
+                Text("Device")
+                Spacer(minLength: 6)
+                Text("dBm")
+            }
+            .font(.system(size: 10, weight: .bold))
+            .tracking(0.7)
+            .textCase(.uppercase)
+            .foregroundColor(Theme.textTertiary)
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 7)
+            RowDivider()
+            if filteredDevices.isEmpty {
+                Text(bleFlaggedOnly || !bleQuery.isEmpty ? "No devices match this filter right now." : "None of these in range right now.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .padding(Metrics.rowPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(filteredDevices.enumerated()), id: \.element.id) { item in
+                        if item.offset > 0 { RowDivider() }
+                        deviceRow(item.element)
+                    }
+                }
+            }
+        }
+    }
+
     private func deviceRow(_ device: BleDevice) -> some View {
         Button {
             selectedDevice = DevicePick(id: device.id)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: device.category.symbol)
                     .font(.footnote.weight(.semibold))
-                    .foregroundColor(Theme.mint)
-                    .frame(width: 20)
+                    .foregroundColor(device.match != nil ? Theme.mint : Theme.sky)
+                    .frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(device.name.isEmpty ? "Unnamed device" : device.name)
@@ -450,7 +483,7 @@ struct SignalsTab: View {
                     }
                     deviceSubtitle(device)
                 }
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
                 Text("\(device.rssi)")
                     .font(.footnote.weight(.semibold).monospacedDigit())
                     .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
@@ -530,54 +563,45 @@ struct SignalsTab: View {
 
     // MARK: Wi-Fi and local network
 
+    // One card for the joined network: the Wi-Fi sweep (status, Scan button,
+    // hosts) and the local network rows (this iPhone's connection and the
+    // devices that answer Bonjour).
     private var wifiSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(icon: "network", tint: Theme.sky, title: "Wi-Fi & local network")
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            SectionHeader(
+                icon: "wifi",
+                tint: Theme.sky,
+                title: "Wi-Fi & network",
+                trailing: wifiLan.devices.isEmpty ? nil : "\(wifiLan.devices.count)"
+            )
             Panel {
-                DotRow(
-                    color: Theme.sky,
-                    title: "This iPhone's connection",
-                    subtitle: "\(localNet.pathText) · IP \(localNet.ipText)",
-                    digits: true
-                )
+                wifiScanRow
                 RowDivider()
-                DotRow(
-                    color: localNet.blocked ? Theme.coral : (localNet.services.isEmpty ? Theme.textTertiary : Theme.mint),
-                    title: "Devices on this network",
-                    subtitle: localNet.statusText
-                )
-                if !localNet.services.isEmpty {
+                localNetRow
+                if !wifiLan.devices.isEmpty {
                     RowDivider()
-                    ForEach(localNet.services) { service in
-                        if service.id != localNet.services.first?.id { RowDivider() }
-                        HStack(spacing: 10) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(Theme.sky)
-                                .frame(width: 20)
-                            Text(service.name)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 6)
-                            Text(service.type)
-                                .font(.caption2.monospaced())
-                                .foregroundColor(Theme.textTertiary)
+                    wifiSummary
+                    ForEach(Array(wifiLan.devices.enumerated()), id: \.element.id) { item in
+                        RowDivider()
+                        Button {
+                            pickedWifi = WifiPick(device: item.element)
+                        } label: {
+                            WifiDeviceRow(device: item.element)
+                                .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, Metrics.rowPadding)
-                        .padding(.vertical, 10)
+                        .buttonStyle(RowButtonStyle())
+                        .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
+                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                     }
                 }
+                ForEach(Array(localNet.services.enumerated()), id: \.element.id) { item in
+                    RowDivider()
+                    localServiceRow(item.element)
+                }
             }
-            NoteText("The network this iPhone is on, and the devices that answer Bonjour on it. iPhone does not let apps scan the Wi-Fi radio.")
-            wifiScanPanel
+            NoteText("iPhone does not let apps list neighboring Wi-Fi networks. This checks only the network this iPhone is joined to: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan.")
         }
     }
-
-    // The honest workaround for the iOS Wi-Fi limit: a live scan of the Wi-Fi
-    // network this iPhone is joined to. Not a scan of neighboring networks
-    // (iPhone gives apps no way to do that), and the text says so.
 
     private var wifiScanFlagged: Int { wifiLan.devices.filter { $0.flagged }.count }
 
@@ -587,66 +611,78 @@ struct SignalsTab: View {
         return wifiScanFlagged > 0 ? Theme.mint : (wifiLan.devices.isEmpty ? Theme.textTertiary : Theme.sky)
     }
 
-    private var wifiScanPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(
-                icon: "wifi",
-                tint: Theme.sky,
-                title: "Wi-Fi scan · this network",
-                trailing: wifiLan.devices.isEmpty ? nil : "\(wifiLan.devices.count)"
-            )
-            Panel {
-                DotRow(
-                    color: wifiScanDot,
-                    title: wifiLan.onWifi ? wifiLan.networkText : "Wi-Fi scan",
-                    subtitle: wifiLan.isScanning && !wifiLan.progressText.isEmpty ? wifiLan.progressText : wifiLan.statusText,
-                    digits: true
-                ) {
-                    if wifiLan.isScanning {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(Theme.mint)
-                            .frame(width: 64, height: 32)
-                    } else {
-                        SmallButton(title: "Scan", systemImage: "wifi", tint: Theme.mint) {
-                            wifiLan.scanNow()
-                        }
-                        .accessibilityLabel("Scan the Wi-Fi network this iPhone is joined to")
-                    }
+    private var wifiScanRow: some View {
+        DotRow(
+            color: wifiScanDot,
+            title: wifiLan.onWifi ? wifiLan.networkText : "Wi-Fi scan",
+            subtitle: wifiLan.isScanning && !wifiLan.progressText.isEmpty ? wifiLan.progressText : wifiLan.statusText,
+            digits: true
+        ) {
+            if wifiLan.isScanning {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(Theme.mint)
+                    .frame(width: 64, height: 32)
+            } else {
+                SmallButton(title: "Scan", systemImage: "wifi", tint: Theme.mint) {
+                    wifiLan.scanNow()
                 }
-                if !wifiLan.devices.isEmpty {
-                    RowDivider()
-                    HStack(alignment: .center, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(wifiLan.devices.count) \(wifiLan.devices.count == 1 ? "device" : "devices") on this network")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.white)
-                            Text(wifiScanFlagged > 0 ? "\(wifiScanFlagged) flagged · runs with every Squatcher scan" : "Nothing flagged · runs with every Squatcher scan")
-                                .font(.caption)
-                                .foregroundColor(wifiScanFlagged > 0 ? Theme.mint : Theme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 6)
-                    }
-                    .padding(.horizontal, Metrics.rowPadding)
-                    .padding(.vertical, 10)
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(wifiLan.devices.enumerated()), id: \.element.id) { item in
-                            RowDivider()
-                            Button {
-                                pickedWifi = WifiPick(device: item.element)
-                            } label: {
-                                WifiDeviceRow(device: item.element)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(RowButtonStyle())
-                            .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
-                            .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
-                        }
-                    }
-                }
+                .accessibilityLabel("Scan the Wi-Fi network this iPhone is joined to")
             }
-            NoteText("iPhone does not let apps list neighboring Wi-Fi networks. This scans the Wi-Fi network this iPhone is joined to: the router, the devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan and on the Scan button; devices found while a Squatcher scan is running are saved in that scan's file next to the Bluetooth devices. The firmware's own Wi-Fi rules (FLOCK, AXON, dashcam and camera names, Pineapple, pwned) run on every name a device gives, plus camera, recorder and doorbell brand words (Hikvision, Dahua, Ring, Meta...). Tap a Wi-Fi row for its IP, open services, evidence, first and last seen, and why it was flagged.")
         }
+    }
+
+    private var localNetRow: some View {
+        let tail: String
+        if localNet.blocked {
+            tail = "blocked in Settings"
+        } else if localNet.services.isEmpty {
+            tail = "no devices answered"
+        } else {
+            tail = localNet.statusText
+        }
+        return DotRow(
+            color: localNet.blocked ? Theme.coral : (localNet.services.isEmpty ? Theme.textTertiary : Theme.mint),
+            title: "Local network",
+            subtitle: "\(localNet.pathText) · IP \(localNet.ipText) · \(tail)",
+            digits: true
+        )
+    }
+
+    private var wifiSummary: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(wifiLan.devices.count) \(wifiLan.devices.count == 1 ? "device" : "devices") on this network")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                Text(wifiScanFlagged > 0 ? "\(wifiScanFlagged) flagged · runs with every Squatcher scan" : "Nothing flagged · runs with every Squatcher scan")
+                    .font(.caption)
+                    .foregroundColor(wifiScanFlagged > 0 ? Theme.mint : Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 10)
+    }
+
+    private func localServiceRow(_ service: LocalService) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Theme.sky)
+                .frame(width: 20)
+            Text(service.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 6)
+            Text(service.type)
+                .font(.caption2.monospaced())
+                .foregroundColor(Theme.textTertiary)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 10)
     }
 }

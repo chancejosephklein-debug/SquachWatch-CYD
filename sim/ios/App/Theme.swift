@@ -294,15 +294,99 @@ struct Readout: View {
                 .font(.system(size: 16, weight: .semibold, design: .monospaced))
                 .foregroundColor(tint)
                 .lineLimit(1)
-                .minimumScaleFactor(0.65)
+                .minimumScaleFactor(0.6)
             Text(label)
                 .font(.system(size: 10, weight: .semibold))
-                .tracking(0.7)
+                .tracking(0.6)
                 .textCase(.uppercase)
-                .foregroundColor(Theme.textTertiary)
+                .foregroundColor(Theme.textSecondary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+// One reading in a ReadoutStrip: a short value, a small caps label and an
+// optional tint for the value.
+struct Metric: Identifiable {
+    let label: String
+    let value: String
+    var tint: Color = .white
+    var id: String { label }
+}
+
+// Thin vertical rule between readouts.
+struct StripDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(width: 1, height: 28)
+    }
+}
+
+// Horizontal row of readouts separated by thin rules. Used for the Watch
+// status board, the Radar siren meters and the Log ledger strip, so every
+// instrument row on every tab has the same rhythm.
+struct ReadoutStrip: View {
+    let items: [Metric]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { item in
+                if item.offset > 0 { StripDivider() }
+                Readout(value: item.element.value, label: item.element.label, tint: item.element.tint)
+            }
+        }
+    }
+}
+
+// Small caps label inside a panel, e.g. SIREN SENSITIVITY or FORMAT. Every
+// panel sub-heading uses this so the labels match from screen to screen.
+struct PanelLabel: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .bold))
+            .tracking(0.8)
+            .textCase(.uppercase)
+            .foregroundColor(Theme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// One page section: the title row with its icon tile, the panel, and an
+// optional short footnote. Every tab builds its sections with this, so the
+// spacing, titles and notes match from screen to screen.
+struct InstrumentSection<Content: View>: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let trailing: String?
+    let note: String?
+    let content: Content
+
+    init(icon: String, tint: Color = Theme.mint, title: String, trailing: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) {
+        self.icon = icon
+        self.tint = tint
+        self.title = title
+        self.trailing = trailing
+        self.note = note
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            SectionHeader(icon: icon, tint: tint, title: title, trailing: trailing)
+            Panel { content }
+            if let note = note {
+                NoteText(note)
+            }
+        }
     }
 }
 

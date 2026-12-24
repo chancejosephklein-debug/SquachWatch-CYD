@@ -1,10 +1,10 @@
 import SwiftUI
 
-// Watch tab: the live firmware display with a Full Screen button, an
-// instrument strip (Bluetooth state, adverts, location accuracy), the field
-// status dashboard (what is really operating right now) and the Wi-Fi scan of
-// the network this iPhone is joined to. It watches the engine state, the BLE
-// scanner, the location manager, the field monitor and the history store.
+// Watch tab: the live firmware display with a Full Screen button and the
+// field status board (the live state of every iPhone subsystem Squatcher
+// uses), then the Wi-Fi scan of the network this iPhone is joined to. It
+// watches the engine state, the BLE scanner, the location manager, the field
+// monitor, the Wi-Fi scanner and the history store.
 struct WatchTab: View {
     @ObservedObject private var engine: EngineController
     @ObservedObject private var ble: BleManager
@@ -52,7 +52,6 @@ struct WatchTab: View {
         PageScroll {
             header
             display(width: width, canvasMaxHeight: canvasMaxHeight)
-            readoutStrip
             fieldStatus
             // Wi-Fi scan of the network this iPhone is joined to, on the same
             // tab as the live Bluetooth display. It runs with every scan.
@@ -62,26 +61,29 @@ struct WatchTab: View {
 
     // MARK: Header
 
+    // Brand row: the eye mark, the app name, the firmware version and the
+    // live firmware screen state. The same type sizes as PageHeader on the
+    // other tabs.
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             Image("EyeMark")
                 .resizable()
                 .scaledToFill()
-                .frame(width: 46, height: 46)
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(Theme.stroke, lineWidth: 1)
                 )
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Squatcher")
-                    .font(.system(size: 30, weight: .bold))
+                    .font(.system(size: 32, weight: .bold))
                     .tracking(-0.5)
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text("Firmware \(AppInfo.firmware) · \(AppInfo.short) \(AppInfo.codename)")
+                Text("SquatchWatch \(AppInfo.firmware) · \(AppInfo.version) \(AppInfo.codename)")
                     .font(.caption.weight(.medium))
                     .foregroundColor(Theme.textTertiary)
                     .lineLimit(1)
@@ -114,7 +116,7 @@ struct WatchTab: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(Theme.mint)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: 42)
                     .background(Theme.mint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -127,33 +129,16 @@ struct WatchTab: View {
         }
     }
 
-    // MARK: Readout strip
-
-    private var readoutStrip: some View {
-        Panel {
-            HStack(spacing: 0) {
-                Readout(value: bleValue, label: "Bluetooth", tint: bleTint)
-                stripDivider
-                Readout(value: ble.poweredOn ? ble.adverts.formatted() : "—", label: "Adverts")
-                stripDivider
-                Readout(value: location.accuracyText, label: "Location")
-            }
-            .padding(.vertical, 12)
-        }
-    }
-
-    private var stripDivider: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(width: 1, height: 26)
-    }
-
     // MARK: Field status
 
+    // One card for the whole iPhone subsystem state. The readout strip holds
+    // the three live instruments (Bluetooth, adverts, location). The expanded
+    // rows cover what the strip does not show: Wi-Fi, logging and alerts,
+    // power and storage, and the free Apple ID signing clock.
     private var fieldStatus: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             HStack(spacing: 8) {
-                SectionHeader(icon: "gauge.with.dots.needle.50percent", tint: Theme.sky, title: "Field status", trailing: expanded ? nil : "Compact")
+                SectionHeader(icon: "gauge.with.dots.needle.50percent", tint: Theme.sky, title: "Field status")
                 SmallButton(
                     title: expanded ? "Compact" : "Expand",
                     systemImage: expanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical",
@@ -163,11 +148,16 @@ struct WatchTab: View {
                 }
                 .accessibilityLabel(expanded ? "Compact the field status" : "Expand the field status")
             }
-            if expanded {
-                Panel {
-                    bluetoothRow
+            Panel {
+                ReadoutStrip(items: [
+                    Metric(label: "Bluetooth", value: bleValue, tint: bleTint),
+                    Metric(label: "Adverts", value: ble.poweredOn ? ble.adverts.formatted() : "—"),
+                    Metric(label: "Location", value: location.accuracyText),
+                ])
+                .padding(.vertical, 12)
+                if expanded {
                     RowDivider()
-                    locationStatusRow
+                    radioLine
                     RowDivider()
                     wifiStatusRow
                     RowDivider()
@@ -177,49 +167,29 @@ struct WatchTab: View {
                     RowDivider()
                     signingRow
                 }
-            } else {
-                Panel {
-                    HStack(spacing: 0) {
-                        Readout(value: bleValue, label: "Bluetooth", tint: bleTint)
-                        stripDivider
-                        Readout(value: location.fixAvailable ? location.accuracyText : "—", label: "Location")
-                        stripDivider
-                        Readout(value: wifi.isScanning ? "Scan" : "\(wifi.devices.count)", label: "Wi-Fi hosts", tint: wifi.isScanning ? Theme.amber : Theme.sky)
-                        stripDivider
-                        Readout(value: "\(store.stats.observations)", label: "History")
-                    }
-                    .padding(.vertical, 12)
-                }
             }
-            NoteText("Every indicator shows the live state of the iPhone. Bluetooth and Wi-Fi scanning, location and sound listening stop when iOS moves Squatcher to the background.")
+            NoteText(expanded
+                ? "Live iPhone state. Bluetooth, Wi-Fi, location and listening pause when Squatcher is in the background."
+                : "Bluetooth, adverts and location at a glance. Tap Expand for Wi-Fi, alerts, power and signing.")
         }
     }
 
-    private var bluetoothRow: some View {
-        let detail: String
-        if ble.poweredOn {
-            let last = ble.lastAdvertDate.map { "last advert \(WatchTab.clockFormatter.string(from: $0))" } ?? "no advert yet"
-            detail = "\(ble.adverts.formatted()) adverts · \(ble.devices.count) groups · \(ble.classifiedCount) classified · \(last)"
-        } else {
-            detail = ble.stateText
-        }
-        return StatusRow(color: bleTint, title: "Bluetooth", value: bleValue, detail: detail)
+    // One line under the readouts: how the Bluetooth table is filling.
+    private var radioLine: some View {
+        Text(radioLineText)
+            .font(.caption2.monospacedDigit())
+            .foregroundColor(Theme.textSecondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var locationStatusRow: some View {
-        let color: Color = location.needsSettings ? Theme.coral : (location.fixAvailable ? Theme.mint : Theme.amber)
-        let value: String
-        if location.fixAvailable {
-            value = location.accuracyText
-        } else if location.needsSettings {
-            value = "Denied"
-        } else {
-            value = "Waiting"
-        }
-        let detail = location.fixAvailable
-            ? "\(location.statusText) · foreground only"
-            : location.statusText
-        return StatusRow(color: color, title: "Location", value: value, detail: detail)
+    private var radioLineText: String {
+        guard ble.poweredOn else { return ble.stateText }
+        let last = ble.lastAdvertDate.map { "last advert \(WatchTab.clockFormatter.string(from: $0))" } ?? "no advert yet"
+        return "\(ble.devices.count) groups · \(ble.classifiedCount) classified · \(last)"
     }
 
     private var wifiStatusRow: some View {

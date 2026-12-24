@@ -1,10 +1,11 @@
 import SwiftUI
 
-// Log tab: two views of what the firmware and the phone have logged. The
-// Detections view reads the firmware's CSV detection log for the day; the
-// Scans view shows one card per BLE scan session (every advert the phone
-// heard, matched or not). This tab owns its two log readers, so a log change
-// never redraws the other tabs.
+// Log tab: the records system. Three modes share one segmented control: the
+// Detections ledger (the firmware's CSV detection log for the day, with a
+// readout strip, search, a file menu and type filters), the Scans list (one
+// card per BLE scan session) and the Report screen (today's summary, the
+// reporting center and scan storage). This tab owns its two log readers, so a
+// log change never redraws the other tabs.
 struct LogTab: View {
     @StateObject private var log = DetectionLogStore()
     @StateObject private var scanLog = ScanLogStore()
@@ -79,7 +80,7 @@ struct LogTab: View {
     // MARK: Mode bar
 
     // One segmented control at the top of the Log tab: the day's detections,
-    // or one card per BLE scan session.
+    // one card per BLE scan session, or the report screen.
     private var logModeBar: some View {
         HStack(spacing: 4) {
             logModeButton(
@@ -142,24 +143,21 @@ struct LogTab: View {
 
     @ViewBuilder
     private var detectionsTab: some View {
-        if log.files.count > 1 {
-            logFileBar
-        }
         if log.entries.isEmpty {
+            if log.files.count > 1 {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    logFileMenu
+                }
+            }
             EmptyStateCard(
                 icon: "tray",
                 title: log.files.isEmpty ? "No detections yet" : "This log is empty",
                 text: logEmptyMessage
             )
         } else {
-            if !logSummaryLine.isEmpty {
-                Text(logSummaryLine)
-                    .font(.footnote.monospacedDigit())
-                    .foregroundColor(Theme.textSecondary)
-                    .padding(.horizontal, 4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            logSearchBar
+            ledgerStrip
+            logToolbar
             logFilterBar
             Panel {
                 if filteredLog.isEmpty {
@@ -187,62 +185,117 @@ struct LogTab: View {
             if log.isTrimmed {
                 NoteText("Newest \(DetectionLogStore.maxRows) rows shown.")
             }
-            NoteText("Tap a row for all details: date, time, address, signal, place, and what the device is.")
+            NoteText("Tap a row for every column and the firmware's device page.")
         }
     }
 
-    // One line above the type chips: how many detections, how many types, the
-    // time span they cover and the strongest signal.
-    private var logSummaryLine: String {
+    // The ledger strip: records, types, strongest signal and latest time for
+    // the selected file, in the same readout style as the Watch and Radar
+    // meters.
+    private var logStats: (records: Int, types: Int, strongest: Int, latest: Date?) {
         let rows = log.entries
-        guard !rows.isEmpty else { return "" }
         var types = Set<String>()
         var strongest = -127
-        var times: [Date] = []
+        var latest: Date? = nil
         for row in rows {
             types.insert(row.type)
             strongest = max(strongest, row.rssi)
-            if let when = row.when { times.append(when) }
+            if let when = row.when, latest == nil || when > latest! { latest = when }
         }
-        var parts: [String] = []
-        if log.isTrimmed {
-            parts.append("Newest \(rows.count) of \(log.rowCount) detections")
-        } else {
-            parts.append("\(rows.count) \(rows.count == 1 ? "detection" : "detections")")
-        }
-        parts.append("\(types.count) \(types.count == 1 ? "type" : "types")")
-        if let low = times.min(), let high = times.max() {
-            parts.append("\(DetectionLogStore.clockTime(low))–\(DetectionLogStore.clockTime(high))")
-        }
-        parts.append("strongest \(strongest) dBm")
-        return parts.joined(separator: " · ")
+        return (rows.count, types.count, strongest, latest)
     }
 
-    // Past log files in Documents/SquachWatch-Logs, newest first. Tapping one
-    // opens that day's rows; the newest chip follows the newest file again.
-    private var logFileBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(log.files) { file in
-                    fileChip(file)
+    private var ledgerStrip: some View {
+        let stats = logStats
+        let recordsValue = log.isTrimmed ? "\(stats.records) of \(log.rowCount)" : "\(stats.records)"
+        let latestValue = stats.latest.map { DetectionLogStore.clockTime($0) } ?? "—"
+        return Panel {
+            ReadoutStrip(items: [
+                Metric(label: "Records", value: recordsValue),
+                Metric(label: "Types", value: "\(stats.types)"),
+                Metric(label: "Strongest", value: stats.records > 0 ? "\(stats.strongest) dBm" : "—"),
+                Metric(label: "Latest", value: latestValue),
+            ])
+            .padding(.vertical, 12)
+        }
+    }
+
+    // Search field and the log file menu on one row. The file menu lists
+    // every day log in Documents/SquachWatch-Logs, newest first.
+    private var logToolbar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Theme.textTertiary)
+                TextField("Search detections", text: $logQuery)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused($logSearchFocused)
+                    .onSubmit { logSearchFocused = false }
+                if !logQuery.isEmpty {
+                    Button {
+                        logQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(Theme.textTertiary)
+                    }
+                    .accessibilityLabel("Clear the detection search")
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Theme.stroke, lineWidth: 1)
+            )
+            if log.files.count > 1 {
+                logFileMenu
+            }
         }
-        .accessibilityLabel("Log files")
     }
 
-    private func fileChip(_ file: LogFile) -> some View {
-        CountChip(
-            title: file.chipTitle,
-            count: file.rowCount,
-            selected: log.fileName == file.name,
-            systemImage: "doc.text"
-        ) {
-            log.select(file)
+    private var currentFileTitle: String {
+        if let file = log.files.first(where: { $0.name == log.fileName }) { return file.chipTitle }
+        return log.dayTitle.isEmpty ? "Log file" : log.dayTitle
+    }
+
+    private var logFileMenu: some View {
+        Menu {
+            ForEach(log.files) { file in
+                Button {
+                    log.select(file)
+                } label: {
+                    if log.fileName == file.name {
+                        Label("\(file.dayTitle) · \(file.rowCount) rows", systemImage: "checkmark")
+                    } else {
+                        Text("\(file.dayTitle) · \(file.rowCount) rows")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.text")
+                    .font(.caption.weight(.semibold))
+                Text(currentFileTitle)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(Theme.panel, in: Capsule())
+            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
-        .accessibilityLabel("Log file \(file.dayTitle), \(file.rowCount) rows")
-        .accessibilityAddTraits(log.fileName == file.name ? [.isSelected] : [])
+        .accessibilityLabel("Log file: \(currentFileTitle)")
     }
 
     private var logTypeCounts: [LogTypeCount] {
@@ -267,40 +320,6 @@ struct LogTab: View {
             }
         }
         return rows
-    }
-
-    // Search field above the type chips: filters the day's detections by
-    // type, vendor, name, address or raw row text.
-    private var logSearchBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Theme.textTertiary)
-            TextField("Search detections", text: $logQuery)
-                .font(.subheadline)
-                .foregroundColor(.white)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .focused($logSearchFocused)
-                .onSubmit { logSearchFocused = false }
-            if !logQuery.isEmpty {
-                Button {
-                    logQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(Theme.textTertiary)
-                }
-                .accessibilityLabel("Clear the detection search")
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.stroke, lineWidth: 1)
-        )
     }
 
     private var logFilterBar: some View {
@@ -344,7 +363,7 @@ struct LogTab: View {
                     .accessibilityLabel("Scan \(item.element.titleText), \(item.element.adverts) adverts, \(item.element.devices.count) devices. Show the scan.")
                 }
             }
-            NoteText("One log per scan, saved in SquachWatch-Logs/Scans. Tap a scan for its devices and what was heard; tap a device for every detail.")
+            NoteText("One log per scan, saved in SquachWatch-Logs/Scans. Tap a scan for its devices; tap a device for every detail.")
         }
     }
 
@@ -352,7 +371,7 @@ struct LogTab: View {
 
     private var logEmptyMessage: String {
         if log.files.isEmpty { return "Rows appear here as soon as the watch or the Tester writes a log." }
-        if log.files.count > 1 { return "Pick another log above, or wait for the next detection." }
+        if log.files.count > 1 { return "Pick another log with the file menu, or wait for the next detection." }
         return "Wait for the next detection."
     }
 
@@ -395,8 +414,9 @@ private struct LogPick: Identifiable {
     var id: String { "\(fileName)|\(entry.id)" }
 }
 
-// The two views of the Log tab: the firmware's detection rows for the day, or
-// the scan session files (every advert the phone heard, matched or not).
+// The three views of the Log tab: the firmware's detection rows for the day,
+// the scan session files (every advert the phone heard, matched or not), or
+// the report screen.
 private enum LogMode: Equatable {
     case detections
     case scans

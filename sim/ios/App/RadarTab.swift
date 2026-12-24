@@ -2,11 +2,17 @@ import SwiftUI
 import Combine
 import UIKit
 
-// Radar tab: the field hub. A siren listener (iPhone microphone) and a scope
-// for nearby flagged Bluetooth devices, plus the field controls (spoken
-// callouts, dim screen, battery guard, known spots, tracked-device alarm) and
-// a pre-drive check. Rings show signal strength and loudness only: iPhone
-// gives apps no direction for Bluetooth or sound.
+// The flagged device whose card is open, keyed by its private ID so the card
+// keeps reading live updates from BleManager while it is open.
+private struct RadarDevicePick: Identifiable {
+    let id: String
+}
+
+// Radar tab: the field hub and instrument panel. A siren listener (iPhone
+// microphone) with live meters, the day's siren events, a scope for nearby
+// flagged Bluetooth devices, the field controls (alerts and power) and a
+// pre-drive check. Rings show signal strength and loudness only: iPhone gives
+// apps no direction for Bluetooth or sound.
 struct RadarTab: View {
     @ObservedObject private var ble: BleManager
     @ObservedObject private var location: LocationManager
@@ -25,6 +31,7 @@ struct RadarTab: View {
     @AppStorage(FieldKeys.knownSpot) private var knownSpot = true
     @AppStorage(FieldKeys.trackLost) private var trackLost = true
     @AppStorage(FieldKeys.sirenSensitivity) private var sensitivityRaw = "normal"
+    @State private var selectedDevice: RadarDevicePick? = nil
 
     init(model: AppModel, onOpenTester: @escaping () -> Void) {
         _ble = ObservedObject(wrappedValue: model.ble)
@@ -51,11 +58,11 @@ struct RadarTab: View {
                 }
                 .accessibilityLabel("Open the Tester to fake a detection")
             }
-            sirenCard
-            sirenEventsCard
-            blipCard
-            controlsPanel
-            checkPanel
+            sirenSection
+            sirenEventsSection
+            blipSection
+            controlsSection
+            checkSection
             NoteText("Rings show signal strength and loudness, not direction. iPhone gives apps no direction for Bluetooth or sound.")
         }
         .onAppear {
@@ -63,6 +70,10 @@ struct RadarTab: View {
             siren.reloadSensitivity()
         }
         .onDisappear { siren.stop() }
+        .sheet(item: $selectedDevice) { pick in
+            deviceDetail(for: pick)
+                .presentationDragIndicator(.visible)
+        }
     }
 
     // MARK: Siren radar
@@ -80,182 +91,206 @@ struct RadarTab: View {
 
     private var sirenSubtitle: String {
         if siren.listening {
-            return "Level \(Int(siren.levelDb.rounded())) dB · \(siren.proximity) · \(siren.trend) · tone \(siren.toneHz) Hz"
+            if siren.detected {
+                return "\(siren.proximity) · \(siren.trend) · sensitivity \(siren.sensitivityTitle)"
+            }
+            return "Microphone on · sensitivity \(siren.sensitivityTitle)"
         }
         if siren.permissionDenied { return "Allow the microphone in Settings, then tap Listen." }
         return "Tap Listen. The microphone runs only while this tab is open."
     }
 
-    private var sirenCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(
-                icon: "light.beacon.max.fill",
-                tint: siren.detected ? Theme.coral : Theme.mint,
-                title: "Siren radar",
-                trailing: sirenLog.todayCount > 0 ? "\(sirenLog.todayCount) today" : nil
-            )
-            Panel {
-                SirenScopeView(siren: siren)
-                    .frame(height: 232)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                DotRow(color: sirenColor, title: sirenTitle, subtitle: sirenSubtitle, digits: true) {
-                    SmallButton(
-                        title: siren.listening ? "Stop" : "Listen",
-                        systemImage: siren.listening ? "stop.fill" : "mic.fill",
-                        tint: siren.listening ? Theme.amber : Theme.mint
-                    ) {
-                        siren.toggle()
-                    }
-                    .accessibilityLabel(siren.listening ? "Stop listening for sirens" : "Listen for sirens")
+    private var sirenSection: some View {
+        InstrumentSection(
+            icon: "light.beacon.max.fill",
+            tint: siren.detected ? Theme.coral : Theme.mint,
+            title: "Siren radar",
+            trailing: sirenLog.todayCount > 0 ? "\(sirenLog.todayCount) today" : nil,
+            note: "Listens through the iPhone microphone for wailing, yelp and hi-lo siren tones. Reads loudness only (no direction) and can be fooled by music, alarms or voices. Listening runs only while this tab is open."
+        ) {
+            SirenScopeView(siren: siren)
+                .frame(height: 204)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+            DotRow(color: sirenColor, title: sirenTitle, subtitle: sirenSubtitle, digits: true) {
+                SmallButton(
+                    title: siren.listening ? "Stop" : "Listen",
+                    systemImage: siren.listening ? "stop.fill" : "mic.fill",
+                    tint: siren.listening ? Theme.amber : Theme.mint
+                ) {
+                    siren.toggle()
                 }
-                if siren.permissionDenied {
-                    RowDivider()
-                    HStack(spacing: 10) {
-                        Text("Microphone access is off. Allow it to listen for sirens.")
-                            .font(.footnote)
-                            .foregroundColor(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 6)
-                        SmallButton(title: "Settings", systemImage: "gearshape.fill", tint: Theme.sky) {
-                            openSettings()
-                        }
-                    }
-                    .padding(.horizontal, Metrics.rowPadding)
-                    .padding(.vertical, 10)
-                }
-                RowDivider()
-                sirenMeasurements
+                .accessibilityLabel(siren.listening ? "Stop listening for sirens" : "Listen for sirens")
             }
-            NoteText("Listens through the iPhone microphone for wailing, yelp and hi-lo siren tones. Reads loudness only (no direction) and can be fooled by music, alarms or voices. Listening runs only while the Radar tab is open; siren events are saved in SquachWatch-Logs.")
+            if siren.permissionDenied {
+                RowDivider()
+                HStack(spacing: 10) {
+                    Text("Microphone access is off. Allow it to listen for sirens.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    SmallButton(title: "Settings", systemImage: "gearshape.fill", tint: Theme.sky) {
+                        openSettings()
+                    }
+                    .accessibilityLabel("Open iPhone settings for Microphone")
+                }
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.vertical, 10)
+            }
+            RowDivider()
+            sirenMeters
         }
     }
 
-    // Measured audio evidence behind the current decision: the pattern, the
-    // heuristic confidence, the window length and the tone swing.
-    private var sirenMeasurements: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text(siren.detected ? "CLASSIFICATION" : "ANALYSIS")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.7)
-                    .foregroundColor(Theme.textTertiary)
-                Spacer(minLength: 6)
-                Text("Sensitivity \(siren.sensitivityTitle)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(Theme.textSecondary)
-            }
-            Text(measureText)
+    // Instrument meters under the scope: the measured audio evidence behind
+    // the current decision (level, tone, heuristic confidence, pattern) and
+    // one line that explains them.
+    private var sirenMeters: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ReadoutStrip(items: [
+                Metric(
+                    label: "Level",
+                    value: siren.listening ? "\(Int(siren.levelDb.rounded())) dB" : "—",
+                    tint: siren.detected ? Theme.coral : (siren.listening ? Theme.mint : .white)
+                ),
+                Metric(label: "Tone", value: siren.listening ? "\(siren.toneHz) Hz" : "—"),
+                Metric(
+                    label: "Confidence",
+                    value: siren.detected ? "\(Int((siren.confidence * 100).rounded()))%" : "—",
+                    tint: siren.detected ? Theme.coral : .white
+                ),
+                Metric(
+                    label: "Pattern",
+                    value: siren.detected ? siren.pattern : "—",
+                    tint: siren.detected ? Theme.coral : .white
+                ),
+            ])
+            Text(sirenMeterLine)
                 .font(.caption.monospacedDigit())
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 10)
     }
 
-    private var measureText: String {
-        if siren.detected, !siren.qualityText.isEmpty {
-            return "\(siren.pattern) · \(siren.qualityText)"
-        }
-        return "A tone in 400–2400 Hz must hold near 1 s and move at least 90 Hz. Confidence is a heuristic score, not a probability. Loudness and tone only: no direction, no distance."
+    private var sirenMeterLine: String {
+        if siren.detected, !siren.qualityText.isEmpty { return siren.qualityText }
+        if siren.listening { return "A tone in 400–2400 Hz must hold near 1 s and move at least 90 Hz. Confidence is a heuristic score, not a probability." }
+        return "Level, tone, confidence and pattern show here while the microphone listens."
     }
 
     // Today's classified siren events, newest first, read from today's siren
     // log file.
-    private var sirenEventsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(
-                icon: "list.bullet",
-                tint: Theme.coral,
-                title: "Recent siren events",
-                trailing: sirenLog.todayEvents.isEmpty ? nil : "\(sirenLog.todayEvents.count) today"
-            )
-            if sirenLog.todayEvents.isEmpty {
-                EmptyStateCard(
-                    icon: "light.beacon.max.fill",
-                    title: "No siren events today",
-                    text: "A classified siren appears here with its time, pattern, duration and peak level.",
-                    tint: Theme.coral
-                )
+    private var sirenEventsSection: some View {
+        let events = sirenLog.todayEvents
+        return InstrumentSection(
+            icon: "list.bullet",
+            tint: Theme.coral,
+            title: "Recent siren events",
+            trailing: events.isEmpty ? nil : "\(events.count) today",
+            note: events.isEmpty ? nil : "Each row is a tone the heuristic classified as a siren. Check the sound yourself before you act on it."
+        ) {
+            if events.isEmpty {
+                Text("No siren events today. A classified tone appears here with its time, pattern, duration and peak level.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Metrics.rowPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Panel {
-                    ForEach(Array(sirenLog.todayEvents.prefix(6).enumerated()), id: \.element.id) { item in
-                        if item.offset > 0 { RowDivider() }
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(item.element.pattern) · \(String(format: "%.1f", item.element.duration)) s")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(.white)
-                                Text("\(SirenLogStore.clock(item.element.start)) · peak \(Int(item.element.peakDb.rounded())) dBFS · \(item.element.proximity)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundColor(Theme.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 6)
-                            Text("CLASSIFIED TONE")
-                                .font(.system(size: 9, weight: .heavy))
-                                .tracking(0.3)
-                                .foregroundColor(Theme.coral)
+                ForEach(Array(events.prefix(6).enumerated()), id: \.element.id) { item in
+                    if item.offset > 0 { RowDivider() }
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(item.element.pattern) · \(String(format: "%.1f", item.element.duration)) s")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                            Text("\(SirenLogStore.clock(item.element.start)) · peak \(Int(item.element.peakDb.rounded())) dBFS · \(item.element.proximity)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.horizontal, Metrics.rowPadding)
-                        .padding(.vertical, 10)
+                        Spacer(minLength: 6)
+                        Text("CLASSIFIED TONE")
+                            .font(.system(size: 9, weight: .heavy))
+                            .tracking(0.3)
+                            .foregroundColor(Theme.coral)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Theme.coral.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().stroke(Theme.coral.opacity(0.28), lineWidth: 1))
+                            .fixedSize()
                     }
+                    .padding(.horizontal, Metrics.rowPadding)
+                    .padding(.vertical, 9)
                 }
-                NoteText("Each row is a tone the heuristic classified as a siren. Check the sound yourself before you act on it.")
             }
         }
     }
 
     // MARK: Flagged Bluetooth scope
 
-    private var blipCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(
-                icon: "dot.radiowaves.left.and.right",
-                tint: Theme.mint,
-                title: "Flagged Bluetooth nearby",
-                trailing: flaggedNearby.isEmpty ? nil : "\(flaggedNearby.count)"
-            )
-            Panel {
-                FlaggedScopeView(devices: flaggedNearby, trackedId: ble.trackedId)
-                    .frame(height: 206)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                if flaggedNearby.isEmpty {
-                    Text(ble.poweredOn ? "No flagged devices in range right now." : "Bluetooth is not scanning.")
-                        .font(.footnote)
-                        .foregroundColor(Theme.textSecondary)
-                        .padding(.horizontal, Metrics.rowPadding)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ForEach(Array(flaggedNearby.prefix(4))) { device in
-                        RowDivider()
-                        HStack(spacing: 9) {
-                            ScanCategoryBadge(category: device.category.rawValue, matched: true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(device.name.isEmpty ? (device.match?.title ?? "Flagged device") : device.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                Text("\(device.rssi) dBm · \(SignalTrend.text(device.signalHistory))\(ble.trackedId == device.id ? " · tracked" : "")")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundColor(Theme.textSecondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 6)
-                            Text(proximityWord(device.rssi))
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
-                        }
-                        .padding(.horizontal, Metrics.rowPadding)
-                        .padding(.vertical, 9)
+    private var blipSection: some View {
+        let top = Array(flaggedNearby.prefix(4))
+        return InstrumentSection(
+            icon: "dot.radiowaves.left.and.right",
+            tint: Theme.mint,
+            title: "Flagged Bluetooth nearby",
+            trailing: flaggedNearby.isEmpty ? nil : "\(flaggedNearby.count)",
+            note: "Each blip is a flagged Bluetooth device in range. Its ring comes from signal strength (dBm); iPhone gives no direction. The pane lists the strongest four; tap one for its device card."
+        ) {
+            FlaggedScopeView(devices: flaggedNearby, trackedId: ble.trackedId)
+                .frame(height: 196)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+            if top.isEmpty {
+                Text(ble.poweredOn ? "No flagged devices in range right now." : "Bluetooth is not scanning.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .padding(.horizontal, Metrics.rowPadding)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ForEach(top) { device in
+                    RowDivider()
+                    Button {
+                        selectedDevice = RadarDevicePick(id: device.id)
+                    } label: {
+                        blipRow(device)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(RowButtonStyle())
+                    .accessibilityLabel("\(device.name.isEmpty ? (device.match?.title ?? "Flagged device") : device.name), \(device.rssi) dBm. Show the device card.")
                 }
             }
-            NoteText("Each blip is a flagged Bluetooth device in range. Its ring comes from signal strength (dBm); iPhone gives no direction for Bluetooth. The pane lists the strongest four.")
         }
+    }
+
+    private func blipRow(_ device: BleDevice) -> some View {
+        HStack(spacing: 9) {
+            ScanCategoryBadge(category: device.category.rawValue, matched: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name.isEmpty ? (device.match?.title ?? "Flagged device") : device.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text("\(device.rssi) dBm · \(SignalTrend.text(device.signalHistory))\(ble.trackedId == device.id ? " · tracked" : "")")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Text(proximityWord(device.rssi))
+                .font(.caption.weight(.semibold))
+                .foregroundColor(device.rssi >= -65 ? Theme.mint : (device.rssi >= -80 ? Theme.amber : Theme.textSecondary))
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(Theme.textTertiary)
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 9)
     }
 
     private func proximityWord(_ rssi: Int) -> String {
@@ -265,47 +300,84 @@ struct RadarTab: View {
         return "Far"
     }
 
+    @ViewBuilder
+    private func deviceDetail(for pick: RadarDevicePick) -> some View {
+        if let device = ble.devices.first(where: { $0.id == pick.id }) {
+            DeviceDetailView(
+                device: device,
+                tracked: ble.trackedId == device.id,
+                store: store,
+                onTrack: { ble.toggleTrack(device.id, name: device.name) },
+                onClose: { selectedDevice = nil }
+            )
+        } else {
+            DeviceLostView(
+                tracked: ble.trackedId == pick.id,
+                onStopTracking: {
+                    ble.toggleTrack(pick.id, name: ble.trackedName)
+                    selectedDevice = nil
+                },
+                onClose: { selectedDevice = nil }
+            )
+        }
+    }
+
     // MARK: Field controls
 
-    private var controlsPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(icon: "slider.horizontal.3", tint: Theme.sky, title: "Field controls")
-            Panel {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("SIREN SENSITIVITY")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(Theme.textSecondary)
-                        .tracking(0.8)
-                    HStack(spacing: 8) {
-                        ForEach(SirenSensitivity.allCases) { option in
-                            SelectChip(title: option.title, selected: sensitivity == option) {
-                                sensitivityRaw = option.rawValue
-                                siren.reloadSensitivity()
-                            }
+    // Controls in three blocks: siren sensitivity, alerts, and power. Every
+    // switch writes the same AppStorage keys the field monitor and alert
+    // center read, so the behavior behind each one is unchanged.
+    private var controlsSection: some View {
+        InstrumentSection(
+            icon: "slider.horizontal.3",
+            tint: Theme.sky,
+            title: "Field controls"
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                PanelLabel("Siren sensitivity")
+                HStack(spacing: 8) {
+                    ForEach(SirenSensitivity.allCases) { option in
+                        SelectChip(title: option.title, selected: sensitivity == option) {
+                            sensitivityRaw = option.rawValue
+                            siren.reloadSensitivity()
                         }
+                        .accessibilityAddTraits(sensitivity == option ? [.isSelected] : [])
                     }
-                    Text(sensitivity.detail)
-                        .font(.footnote)
-                        .foregroundColor(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 4)
-                RowDivider()
+                Text(sensitivity.detail)
+                    .font(.footnote)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+            RowDivider()
+            VStack(alignment: .leading, spacing: 0) {
+                PanelLabel("Alerts")
+                    .padding(.horizontal, Metrics.rowPadding)
+                    .padding(.top, 12)
+                    .padding(.bottom, 2)
                 toggleRow("Spoken alerts", "Read alerts out loud while you drive.", isOn: $speechOn)
                 RowDivider()
-                toggleRow("Surveillance types only", "Call out FLOCK, AXON, ALPR, CAMERA, RING and the other surveillance types; tags and beacons stay quiet.", isOn: $surveillanceOnly)
+                toggleRow("Surveillance types only", "Call out FLOCK, AXON, ALPR, CAMERA, RING and other surveillance types; tags and beacons stay quiet.", isOn: $surveillanceOnly)
                 RowDivider()
                 toggleRow("Siren callout", "Vibrate and speak when a siren tone is heard.", isOn: $sirenCallout)
                 RowDivider()
+                toggleRow("Known-spot reminder", "Vibrate and show a banner within 200 m of a saved area sighting.", isOn: $knownSpot)
+                RowDivider()
+                toggleRow("Tracked-device lost alarm", "Vibrate and show a banner when the tracked device is out of range for 50 s.", isOn: $trackLost)
+            }
+            RowDivider()
+            VStack(alignment: .leading, spacing: 0) {
+                PanelLabel("Power")
+                    .padding(.horizontal, Metrics.rowPadding)
+                    .padding(.top, 12)
+                    .padding(.bottom, 2)
                 toggleRow("Dim screen", "Dims the display to save battery on long drives. It turns back on when you leave the app.", isOn: $dimScreen)
                 RowDivider()
-                toggleRow("Battery guard", "Stops automatic Wi-Fi sweeps at 20% or less while not charging, and in Low Power Mode. The Scan button still works.", isOn: $batteryGuard)
-                RowDivider()
-                toggleRow("Known-spot reminder", "Vibrates and shows a banner when you come within 200 m of a saved area sighting.", isOn: $knownSpot)
-                RowDivider()
-                toggleRow("Tracked-device lost alarm", "Vibrates and shows a banner when the tracked device is out of range for 50 seconds.", isOn: $trackLost)
+                toggleRow("Battery guard", "Stops automatic Wi-Fi sweeps at 20% or less while not charging, and in Low Power Mode. Scan still works.", isOn: $batteryGuard)
             }
         }
     }
@@ -324,7 +396,7 @@ struct RadarTab: View {
         }
         .tint(Theme.mint)
         .padding(.horizontal, Metrics.rowPadding)
-        .padding(.vertical, 11)
+        .padding(.vertical, 9)
     }
 
     // MARK: Pre-drive check
@@ -348,53 +420,54 @@ struct RadarTab: View {
         return Theme.mint
     }
 
-    private var checkPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(icon: "checklist", tint: Theme.mint, title: "Pre-drive check")
-            Panel {
-                checkRow(
-                    color: ble.poweredOn ? (ble.scanning ? Theme.mint : Theme.amber) : Theme.coral,
-                    title: "Bluetooth",
-                    value: ble.poweredOn
-                        ? (ble.scanning ? "Scanning · \(ble.adverts.formatted()) adverts" : "Paused")
-                        : ble.stateText
-                )
-                RowDivider()
-                checkRow(
-                    color: location.fixAvailable ? Theme.mint : (location.needsSettings ? Theme.coral : Theme.amber),
-                    title: "Location",
-                    value: location.statusText
-                )
-                RowDivider()
-                checkRow(
-                    color: siren.permissionDenied ? Theme.coral : (siren.listening ? Theme.mint : Theme.textSecondary),
-                    title: "Microphone",
-                    value: siren.permissionDenied ? "Off · open Settings" : (siren.listening ? "Listening for sirens" : "Off · tap Listen")
-                )
-                RowDivider()
-                checkRow(
-                    color: wifi.onWifi ? Theme.mint : Theme.amber,
-                    title: "Wi-Fi",
-                    value: wifi.onWifi ? wifi.networkText : "Not on Wi-Fi"
-                )
-                RowDivider()
-                checkRow(color: batteryColor, title: "Battery", value: batteryText)
-                RowDivider()
-                checkRow(color: Theme.sky, title: "Storage", value: monitor.freeStorageText)
-                RowDivider()
-                checkRow(
-                    color: Theme.sky,
-                    title: "App & history",
-                    value: "Squatcher \(AppInfo.short) · \(store.stats.observations) observations · \(store.stats.profiles) profiles"
-                )
-                RowDivider()
-                checkRow(
-                    color: InstallInfo.daysLeft() <= 1 ? Theme.coral : (InstallInfo.daysLeft() <= 2 ? Theme.amber : Theme.mint),
-                    title: "Free Apple ID build",
-                    value: "\(InstallInfo.resignText()) · by \(InstallInfo.resignByText())"
-                )
-            }
-            NoteText("A free Apple ID build stops working 7 days after each install. Sideload the current IPA again before the date shown.")
+    private var checkSection: some View {
+        InstrumentSection(
+            icon: "checklist",
+            tint: Theme.mint,
+            title: "Pre-drive check",
+            note: "A free Apple ID build stops working 7 days after each install. Sideload the current IPA again before the date shown."
+        ) {
+            checkRow(
+                color: ble.poweredOn ? (ble.scanning ? Theme.mint : Theme.amber) : Theme.coral,
+                title: "Bluetooth",
+                value: ble.poweredOn
+                    ? (ble.scanning ? "Scanning · \(ble.adverts.formatted()) adverts" : "Paused")
+                    : ble.stateText
+            )
+            RowDivider()
+            checkRow(
+                color: location.fixAvailable ? Theme.mint : (location.needsSettings ? Theme.coral : Theme.amber),
+                title: "Location",
+                value: location.statusText
+            )
+            RowDivider()
+            checkRow(
+                color: siren.permissionDenied ? Theme.coral : (siren.listening ? Theme.mint : Theme.textSecondary),
+                title: "Microphone",
+                value: siren.permissionDenied ? "Off · open Settings" : (siren.listening ? "Listening for sirens" : "Off · tap Listen")
+            )
+            RowDivider()
+            checkRow(
+                color: wifi.onWifi ? Theme.mint : Theme.amber,
+                title: "Wi-Fi",
+                value: wifi.onWifi ? wifi.networkText : "Not on Wi-Fi"
+            )
+            RowDivider()
+            checkRow(color: batteryColor, title: "Battery", value: batteryText)
+            RowDivider()
+            checkRow(color: Theme.sky, title: "Storage", value: monitor.freeStorageText)
+            RowDivider()
+            checkRow(
+                color: Theme.sky,
+                title: "App & history",
+                value: "Squatcher \(AppInfo.short) · \(store.stats.observations) observations · \(store.stats.profiles) profiles"
+            )
+            RowDivider()
+            checkRow(
+                color: InstallInfo.daysLeft() <= 1 ? Theme.coral : (InstallInfo.daysLeft() <= 2 ? Theme.amber : Theme.mint),
+                title: "Free Apple ID build",
+                value: "\(InstallInfo.resignText()) · by \(InstallInfo.resignByText())"
+            )
         }
     }
 
@@ -421,7 +494,7 @@ struct RadarTab: View {
                 .multilineTextAlignment(.trailing)
         }
         .padding(.horizontal, Metrics.rowPadding)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
 
     private func openSettings() {
