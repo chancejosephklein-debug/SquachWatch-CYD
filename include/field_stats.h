@@ -24,10 +24,12 @@ void begin();
 void note(DetectionType t);
 // The same, recorded straight into a given day and hour -- for tests and the
 // emulator. Days must be given oldest first; a day older than the current one
-// with no slot left in the ring is ignored.
+// adds to its daily total only (hour bins and type counts are kept for today),
+// and a day with no slot left in the ring is ignored.
 void noteOn(DetectionType t, uint32_t day, uint8_t hour);
-// Applies queued catches, rolls the day over, and saves a while after a
-// change. Call every pass from loop().
+// Applies queued catches, rolls the day over, and saves a few seconds after a
+// change, then at most once a minute while catches keep arriving. Call every
+// pass from loop().
 void tick(uint32_t now);
 
 // Today's catches, the 7-day total, and the 14-day total.
@@ -37,7 +39,7 @@ uint32_t fortnightTotal();
 // Catches on the day `daysAgo` back: 0 is today, DAYS-1 is the oldest kept.
 uint32_t dayCount(uint8_t daysAgo);
 uint32_t hourCount(uint8_t hour);       // today, 0..23
-uint32_t trackedTotal();                // every catch in the 30-day ring
+uint32_t trackedTotal();                // every catch kept in the last 30 days
 
 // Days in a row with at least one catch. The streak survives today having no
 // catches yet (yesterday was the last day), and reads 0 once a whole day was

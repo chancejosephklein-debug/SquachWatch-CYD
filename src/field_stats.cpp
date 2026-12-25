@@ -20,6 +20,7 @@ namespace {
 static const uint32_t MAGIC = 0x46535431u;   // "FST1"
 static const uint8_t  TYPES = (uint8_t)DetectionType::COUNT;
 static const uint32_t SAVE_AFTER_MS = 4000;
+static const uint32_t SAVE_MIN_INTERVAL_MS = 60000;   // at most one write a minute in a flood
 static const uint8_t  NO_AGE = 0xFF;         // ring slot never used
 
 // The persisted shape. Kept under about 210 bytes so even the PC
@@ -47,6 +48,7 @@ bool s_open     = false;
 bool s_began    = false;
 bool s_dirty    = false;
 uint32_t s_saveAt = 0;
+uint32_t s_lastSaveAt = 0;
 
 uint32_t s_curDay = 0;
 uint32_t s_lastDay = 0;
@@ -122,9 +124,9 @@ void setCurrentDay(uint32_t day) {
     }
     s_curDay = day;
     const int found = slotForAge(0);
-    // A slot with age 0 existed only if some kept day equals the new day
+    // A slot with age 0 exists only if some kept day equals the new day
     // (the old today was dropped above, so found is that day or nothing).
-    if (found >= 0 && s_age[found] != NO_AGE) {
+    if (found >= 0) {
         s_head = (uint8_t)found;
     } else {
         s_head = (uint8_t)((s_head + 1) % DAYS);
@@ -139,6 +141,25 @@ void addSat(uint16_t& v, uint16_t add) {
     v = (uint16_t)(sum > 0xFFFFu ? 0xFFFFu : sum);
 }
 
+void recordBest(uint32_t count, uint32_t day) {
+    if (count > s_bestCount) { s_bestCount = count; s_bestDay = day; }
+}
+
+// Today's count changed: keep the best day and the running streak in step.
+// One owner for both so the live path, the queued path and reset cannot
+// disagree about what a day with catches means.
+void recordDay() {
+    recordBest(s_counts[s_head], s_curDay);
+    if (s_lastDay == s_curDay) return;
+    if (s_lastDay && s_curDay == s_lastDay + 1) {
+        if (s_streak < 0xFFFF) s_streak++;
+    } else {
+        s_streak = 1;
+    }
+    s_lastDay = s_curDay;
+    if (s_streak > s_bestStreak) s_bestStreak = s_streak;
+}
+
 // Add `n` catches of type `type` to the current day. `hour` is stripped to
 // 0..23 so a bad caller cannot write outside the bins.
 void addToday(DetectionType type, uint8_t hour, uint16_t n, bool trackType) {
@@ -146,17 +167,7 @@ void addToday(DetectionType type, uint8_t hour, uint16_t n, bool trackType) {
     addSat(s_hours[hour % HOURS], n);
     if (trackType && (uint8_t)type < TYPES) addSat(s_types[(uint8_t)type], n);
     addSat(s_counts[s_head], n);
-    const uint32_t c = s_counts[s_head];
-    if (c > s_bestCount) { s_bestCount = c; s_bestDay = s_curDay; }
-    if (s_lastDay != s_curDay) {
-        if (s_lastDay && s_curDay == s_lastDay + 1) {
-            if (s_streak < 0xFFFF) s_streak++;
-        } else {
-            s_streak = 1;
-        }
-        s_lastDay = s_curDay;
-        if (s_streak > s_bestStreak) s_bestStreak = s_streak;
-    }
+    recordDay();
     s_dirty = true;
 }
 
@@ -197,6 +208,7 @@ void begin() {
     s_checked = false;
     s_dirty = false;
     s_saveAt = 0;
+    s_lastSaveAt = 0;
 
     if (s_open) {
         const size_t len = s_prefs.getBytesLength("data");
@@ -243,7 +255,7 @@ void noteOn(DetectionType t, uint32_t day, uint8_t hour) {
         const int slot = slotForAge((uint8_t)(s_curDay - day));
         if (slot < 0) return;
         addSat(s_counts[slot], 1);
-        if (s_counts[slot] > s_bestCount) { s_bestCount = s_counts[slot]; s_bestDay = day; }
+        recordBest(s_counts[slot], day);
         s_dirty = true;
         return;
     }
@@ -293,25 +305,26 @@ void tick(uint32_t now) {
         }
         const uint32_t sum = (uint32_t)s_counts[s_head] + pend;
         s_counts[s_head] = (uint16_t)(sum > 0xFFFFu ? 0xFFFFu : sum);
-        if (s_counts[s_head] > s_bestCount) { s_bestCount = s_counts[s_head]; s_bestDay = s_curDay; }
-        if (s_lastDay != s_curDay) {
-            if (s_lastDay && s_curDay == s_lastDay + 1) {
-                if (s_streak < 0xFFFF) s_streak++;
-            } else {
-                s_streak = 1;
-            }
-            s_lastDay = s_curDay;
-            if (s_streak > s_bestStreak) s_bestStreak = s_streak;
-        }
+        recordDay();
         s_dirty = true;
     }
 
     if (s_dirty) {
         if (!s_saveAt) s_saveAt = now + SAVE_AFTER_MS;
         if ((int32_t)(now - s_saveAt) >= 0) {
-            s_saveAt = 0;
-            s_dirty = false;
-            save();
+            // The first save waits a few seconds for the burst to settle;
+            // after that a flood writes at most once a minute, the same
+            // reason the engine's lifetime counter saves slowly: these blobs
+            // go to the same flash page and a write stalls both cores.
+            const uint32_t due = s_lastSaveAt ? s_lastSaveAt + SAVE_MIN_INTERVAL_MS : s_saveAt;
+            if ((int32_t)(now - due) >= 0) {
+                s_saveAt = 0;
+                s_dirty = false;
+                s_lastSaveAt = now;
+                save();
+            } else {
+                s_saveAt = due;
+            }
         }
     }
 }
@@ -340,7 +353,8 @@ uint32_t hourCount(uint8_t hour) { return hour < HOURS ? s_hours[hour] : 0; }
 
 uint32_t trackedTotal() {
     uint32_t sum = 0;
-    for (uint8_t i = 0; i < DAYS; i++) sum += s_counts[i];
+    for (uint8_t i = 0; i < DAYS; i++)
+        if (s_age[i] != NO_AGE && s_age[i] < DAYS) sum += s_counts[i];
     return sum;
 }
 
@@ -413,6 +427,7 @@ void reset() {
     s_session = 0;
     s_dirty = false;
     s_saveAt = 0;
+    s_lastSaveAt = 0;
     save();
 }
 

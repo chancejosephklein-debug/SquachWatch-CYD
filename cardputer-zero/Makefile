@@ -172,7 +172,11 @@ UI_SRCS := $(SRC)/theme.cpp \
             $(SRC)/blackbox.cpp \
             $(SRC)/log_index.cpp \
             $(SRC)/bingo.cpp \
+            $(SRC)/field_stats.cpp \
             $(SRC)/ui_bingo.cpp \
+            $(SRC)/ui_stats.cpp \
+            $(SRC)/ui_whack.cpp \
+            $(SRC)/ui_says.cpp \
             $(SRC)/dex.cpp \
             $(SRC)/regulars.cpp \
             $(SRC)/places.cpp \

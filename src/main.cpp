@@ -12806,7 +12806,7 @@ void loop() {
                                 Theme::showToast("QUIET HOURS", "Set the clock to use this", Theme::AMBER);
                             else {
                                 char sub[40];
-                                snprintf(sub, sizeof sub, "Alerts held %02u:00-%02u:00", (unsigned)qa, (unsigned)qb);
+                                snprintf(sub, sizeof sub, "Alerts paused %02u:00-%02u:00", (unsigned)qa, (unsigned)qb);
                                 Theme::showToast("QUIET HOURS", sub, Theme::CYAN);
                             }
                             break;

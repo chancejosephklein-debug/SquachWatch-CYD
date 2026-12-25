@@ -123,6 +123,30 @@ int main() {
     ck("and it counts 30 tracked days", FieldStats::trackedTotal() == 30);
     ck("the streak counts all thirty-five days", FieldStats::streak() == 35 && FieldStats::bestStreak() == 35);
 
+    suite("A long gap leaves old days out of the tracked total");
+    FieldStats::reset();
+    Clock::g_day = 20000;
+    FieldStats::noteOn(DetectionType::FLOCK, 20000, 12);
+    FieldStats::tick(41000);
+    Clock::g_day = 20045;
+    FieldStats::tick(42000);
+    ck("nothing in the last 30 days", FieldStats::trackedTotal() == 0 && FieldStats::today() == 0);
+    ck("and the streak is over", FieldStats::streak() == 0);
+
+    suite("A flood writes at most once a minute");
+    FieldStats::reset();
+    Clock::g_day = 20100;
+    Clock::g_hour = 10;
+    FieldStats::tick(1000);
+    FieldStats::note(DetectionType::FLOCK);
+    FieldStats::tick(2000);            // first save is due 4 s after the change
+    FieldStats::tick(7000);            // ...so it lands here
+    FieldStats::note(DetectionType::FLOCK);
+    FieldStats::tick(8000);            // second change: next write is a minute after the first
+    FieldStats::tick(15000);
+    FieldStats::begin();               // reload what is actually on flash
+    ck("the second catch is not written yet", FieldStats::today() == 1);
+
     suite("A clock corrected backwards");
     FieldStats::reset();
     Clock::g_day = 20010;
