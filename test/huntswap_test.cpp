@@ -6,6 +6,14 @@
 #include <cstring>
 #include <Arduino.h>
 
+// detection_sim.cpp notes each catch with FieldStats, so the link needs the
+// three Clock calls field_stats.cpp can make. This test never ticks it.
+namespace Clock {
+bool     isSet()     { return false; }
+uint32_t localDay()  { return 0; }
+uint8_t  hour()      { return 0; }
+}
+
 static const uint8_t IPHONE[]  = { 0x02, 0x01, 0x1A, 0x0A, 0xFF, 0x4C, 0x00, 0x10, 0x05, 0x03, 0x1C, 0x12, 0x34, 0x56 };
 static const uint8_t ANDROID[] = { 0x05, 0x16, 0xF3, 0xFE, 0x01, 0x02 };
 static const uint8_t T[6]  = { 0x10, 0, 0, 0, 0, 1 };   // the hunted phone

@@ -49,6 +49,8 @@
 #include "ui_dex.h"
 #include "ui_whack.h"
 #include "ui_says.h"
+#include "ui_stats.h"
+#include "field_stats.h"
 #include "dex.h"
 #include "regulars.h"
 #include "bingo.h"
@@ -298,7 +300,7 @@ static void simLoraPick(uint8_t net) {
 static void usage() {
     fprintf(stderr,
         "usage: squachsim <screen> [out.png] [options]\n"
-        "  screens: clear log alert settings detfilter power diary hunt rawscan watchalert colorcheck boot phone meshmenu meshwarn bingo dex whack says touchcal icons lora\n"
+        "  screens: clear log alert settings detfilter power diary hunt rawscan watchalert colorcheck boot phone meshmenu meshwarn bingo dex stats whack says touchcal icons lora\n"
         "  lora              the T-Deck's LORA page on a made-up band (sim/lora_sim.cpp), at\n"
         "                    Bluff Creek; render it --size 320x240. --tab 1 opens MESHCORE.\n"
         "                    SQUACHSIM_LORAQUIET=s: no packets for s seconds before the capture\n"
@@ -318,6 +320,8 @@ static void usage() {
         "  says              SQUACHY SAYS: SQUACHSIM_SAYS_START=ms taps pad 0 to start a run;\n"
         "                    SQUACHSIM_SAYS_CYCLE=1 then keeps tapping pads 0,1,2,3 in turn;\n"
         "                    SQUACHSIM_SAYS_BEST=n sets the saved best\n"
+        "  stats             FIELD STATS: SQUACHSIM_EPOCH=s sets the clock and seeds 14 days\n"
+        "                    of history; SQUACHSIM_STATS_VIEW=1 opens on the 14-day chart\n"
         "  myalerts          MY ALERTS with three patterns (SQUACHSIM_MYALERTS_EMPTY=1: none)\n"
         "  fieldguide        the CRYPTID FIELD GUIDE, nobody found yet; --pet 7 renders it with\n"
         "                    Mothman found (--pet 7 on clear puts him out; --outfit 20/21 his two)\n"
@@ -502,6 +506,7 @@ int main(int argc, char** argv) {
     Settings::load();
     Clock::begin();
     Regulars::begin();
+    FieldStats::begin();
     // Settings' own cycle* mutators are the only public way in, so walk
     // them to the requested index rather than reaching past the API.
     if (themeIdx >= 0) while ((int)Settings::paletteIndex() != themeIdx % (int)Theme::PALETTE_COUNT) Settings::cyclePalette();
@@ -925,6 +930,7 @@ int main(int argc, char** argv) {
                                                      !getenv("SQUACHSIM_SCANNING"));
         else if (screen == "phone")    uiPhoneTick(frame, t, engine);
         else if (screen == "bingo")    uiBingoTick(frame, t, engine);
+        else if (screen == "stats")    uiStatsTick(frame, t, engine);
         else if (screen == "dex")      uiDexTick(frame, t, engine);
         else if (screen == "whack") {
             // SQUACHSIM_WHACK_TAPS=1: a finger sweeps the six squares, one
@@ -1241,6 +1247,32 @@ int main(int argc, char** argv) {
         static const int8_t R[] = { -89, -86, -87, -83, -80, -81, -76, -73, -70, -67, -64, -61 };
         for (int8_t r : R) engine.checkWatchBle(tile, r);
         uiWatchAlertInit(frame);
+    }
+    else if (screen == "stats") {
+        // A fixed clock or the one asked for, then fourteen days of made-up
+        // history: a quiet gap, a stretch of busy days, and today spread over
+        // a few hours so the hour chart and the streaks both have something
+        // to say. Without SQUACHSIM_EPOCH the clock is unset on purpose, for
+        // the "set the clock" state.
+        if (const char* ep = getenv("SQUACHSIM_EPOCH")) Clock::setEpoch((uint32_t)strtoul(ep, nullptr, 10));
+        FieldStats::reset();
+        if (Clock::isSet()) {
+            static const uint8_t HIST[14] = { 0, 4, 2, 7, 3, 0, 5, 8, 4, 6, 3, 15, 7, 12 };
+            const uint32_t today = Clock::localDay();
+            for (uint8_t i = 0; i < 14; i++) {
+                const uint32_t day = today - (uint32_t)(13 - i);
+                if (i < 13) {
+                    for (uint8_t k = 0; k < HIST[i]; k++)
+                        FieldStats::noteOn((DetectionType)(1 + (k + i) % 8), day, (uint8_t)(8 + k % 10));
+                }
+            }
+            // Today: 12 catches, busiest at 18:00, FLOCK the most common.
+            static const uint8_t HOURS[12] = { 8, 8, 9, 9, 9, 12, 17, 17, 18, 18, 18, 18 };
+            static const uint8_t TYPES[12] = { 1, 1, 1, 1, 1, 1, 6, 6, 6, 9, 9, 7 };
+            for (uint8_t k = 0; k < 12; k++) FieldStats::noteOn((DetectionType)TYPES[k], today, HOURS[k]);
+        }
+        uiStatsInit(frame);
+        if (getenv("SQUACHSIM_STATS_VIEW")) uiStatsSetView((uint8_t)atoi(getenv("SQUACHSIM_STATS_VIEW")));
     }
     else if (screen == "whack") {
         if (const char* wb = getenv("SQUACHSIM_WHACK_BEST")) Settings::setWhackBest((uint16_t)atoi(wb));

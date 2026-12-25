@@ -188,6 +188,8 @@ static void cydGpsTick(uint32_t now);
 #include "encounters.h"
 #include "ui_bingo.h"
 #include "bingo.h"
+#include "field_stats.h"
+#include "ui_stats.h"
 #include "dex.h"
 #include "ui_dex.h"
 #include "ui_whack.h"
@@ -2026,7 +2028,7 @@ struct StickRect { int16_t x, y, w, h; };
 static StickRect s_stickRect[STICK_STOPS_MAX];
 static bool      s_stickRectOn = false;
 static bool stickIsRectScreen() {
-    return state == AppState::BINGO || state == AppState::WHACK || state == AppState::SAYS
+    return state == AppState::BINGO || state == AppState::STATS || state == AppState::WHACK || state == AppState::SAYS
 #if SQUACH_MESH
         || state == AppState::MESH_COMPOSE || state == AppState::SQUAD || state == AppState::MESH_PHRASE
 #endif
@@ -2035,6 +2037,7 @@ static bool stickIsRectScreen() {
 static uint8_t stickScreenRects(int16_t* rx, int16_t* ry, int16_t* rw, int16_t* rh, uint8_t cap) {
     switch (state) {
         case AppState::BINGO:        return uiBingoStopRects(*canvas, rx, ry, rw, rh, cap);
+        case AppState::STATS:        return uiStatsStopRects(*canvas, rx, ry, rw, rh, cap);
         case AppState::WHACK:        return uiWhackStopRects(*canvas, rx, ry, rw, rh, cap);
         case AppState::SAYS:         return uiSaysStopRects(*canvas, rx, ry, rw, rh, cap);
 #if SQUACH_MESH
@@ -3783,11 +3786,23 @@ static void holdCatch(const Detection& d) {
     (void)d;
 #endif
 }
+// QUIET HOURS: a nightly window when automatic catches are logged and
+// counted but do not take the screen (nor reach the buzzer, the speaker or
+// the mesh announcement, which all sit below this gate). A target the owner
+// asked to WATCH or HUNT still gets through, and the window only counts on a
+// trusted clock so a guessed date cannot silence a real alert.
+static bool inQuietHoursNow() {
+    if (!Clock::trusted()) return false;
+    return Settings::quietHoursCovers(Clock::hour());
+}
+
 static bool alertMayInterrupt(const Detection& d) {
 #if SQW_DEVTOOLS
     if (g_devQuiet) return false;   // QUIET on the console: no alert takes the screen
 #endif
     const bool exempt = engine.isWatched(d.mac, true) || engine.isWatched(d.mac, false);
+    const bool asked  = exempt || engine.isHunted(d.mac, true) || engine.isHunted(d.mac, false);
+    if (!asked && inQuietHoursNow()) return false;
 #if defined(TWATCH_S3)
     // TAGS + RINGS: logged, never announced. A day's wear was 50 screen
     // wakes an hour on the drive home, 52 of 83 sightings AirTags from 42
@@ -4427,6 +4442,11 @@ static bool stickBackPoint(StickPt& at) {
             if (!uiBingoBackRect(*canvas, x, y, bw, bh)) return false;
             return put(x + bw / 2, y + bh / 2);
         }
+        case AppState::STATS: {
+            int16_t x, y, bw, bh;
+            if (!uiStatsBackRect(*canvas, x, y, bw, bh)) return false;
+            return put(x + bw / 2, y + bh / 2);
+        }
         case AppState::WHACK: {
             int16_t x, y, bw, bh;
             if (!uiWhackBackRect(*canvas, x, y, bw, bh)) return false;
@@ -5043,6 +5063,12 @@ static void enterBingo() {
     state = AppState::BINGO;
     transitionStart = millis();
     uiBingoInit(*canvas);
+}
+
+static void enterStats() {
+    state = AppState::STATS;
+    transitionStart = millis();
+    uiStatsInit(*canvas);
 }
 
 static void enterDex() {
@@ -8188,6 +8214,7 @@ void setup() {
     // After the engine: the card leans on the lifetime counts to pick which
     // type sits out, and those are read in init().
     Bingo::begin(engine);
+    FieldStats::begin();
     Dex::begin();
     Regulars::begin();
     // The trail: where the board has been, with the saved networks naming HOME.
@@ -9947,6 +9974,7 @@ void loop() {
     if (g_benchPrimNow) { g_benchPrimNow = false; runPrimBench(); }
 #endif
     Bingo::tick(now);
+    FieldStats::tick(now);
     Dex::tick(now);
     Regulars::tick(now);
     {
@@ -11185,6 +11213,17 @@ void loop() {
             if (touchJustDown) {
                 lastTouch = now;
                 if (uiDexHitTest(*canvas, tp.x, tp.y, tft.width(), tft.height()) == DexTap::BACK) {
+                    if (s_settingsTrip) enterSettings();   // as BINGO: back where it was opened
+                    else                goHome();
+                }
+            }
+            break;
+        }
+        case AppState::STATS: {
+            drawTwoBand([&](TFT_eSPI& t, bool advance) { uiStatsTick(t, now, engine, advance); });
+            if (touchJustDown) {
+                lastTouch = now;
+                if (uiStatsHitTest(*canvas, tp.x, tp.y, tft.width(), tft.height()) == StatsTap::BACK) {
                     if (s_settingsTrip) enterSettings();   // as BINGO: back where it was opened
                     else                goHome();
                 }
@@ -12589,6 +12628,7 @@ void loop() {
                             engine.resetLifetime();
                             Dex::reset();
                             Regulars::reset();
+                            FieldStats::reset();
                         } else if (pending == SettingsRow::REPLAY_INTRO) {
                             Squachy::replayIntro();
                             enterClear();
@@ -12757,6 +12797,20 @@ void loop() {
                         }
                         case SettingsRow::CONFIDENCE: Settings::cycleMinConfidence(); break;
                         case SettingsRow::AUTO_QUIET:  Settings::cycleAutoQuiet(); break;
+                        case SettingsRow::QUIET_HOURS: {
+                            Settings::cycleQuietHours();
+                            uint8_t qa = 0, qb = 0;
+                            if (!Settings::quietHoursWindow(qa, qb))
+                                Theme::showToast("QUIET HOURS", "Off. All alerts show", Theme::CYAN);
+                            else if (!Clock::trusted())
+                                Theme::showToast("QUIET HOURS", "Set the clock to use this", Theme::AMBER);
+                            else {
+                                char sub[40];
+                                snprintf(sub, sizeof sub, "Alerts held %02u:00-%02u:00", (unsigned)qa, (unsigned)qb);
+                                Theme::showToast("QUIET HOURS", sub, Theme::CYAN);
+                            }
+                            break;
+                        }
 #if defined(CROWPANEL7)
                         case SettingsRow::BUZZER:
                             // Switching it ON plays the chirp once, the job the
@@ -13016,6 +13070,7 @@ void loop() {
                         case SettingsRow::VIEW_DIARY:   enterDiary(); break;
                         case SettingsRow::BINGO:        enterBingo(); break;
                         case SettingsRow::DEX:          enterDex(); break;
+                        case SettingsRow::FIELD_STATS:  enterStats(); break;
                         case SettingsRow::WHACK:        enterWhack(); break;
                         case SettingsRow::SAYS:         enterSays(); break;
                         case SettingsRow::CRYPTID_GUIDE:

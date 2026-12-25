@@ -630,6 +630,18 @@ namespace Settings {
     void        cycleAutoQuiet();
     const char* autoQuietLabel();
 
+    // QUIET HOURS: a nightly window when an automatic catch is logged but
+    // does not take the screen (nor make a sound or light the LED). WATCH and
+    // HUNT targets still get through, and nothing is dropped from the LOG.
+    // 0 is off; the rest are fixed windows across midnight (or 00-08):
+    // 21-05, 22-06, 23-07, 00-08. Only the trusted clock counts, so a guessed
+    // date never silences a real alert. The caller compares Clock::hour().
+    uint8_t     quietHours();
+    void        cycleQuietHours();
+    const char* quietHoursLabel();
+    bool        quietHoursWindow(uint8_t& startHour, uint8_t& endHour);
+    bool        quietHoursCovers(uint8_t hour);   // is this local hour inside the window?
+
     // Per-type detection on/off (Settings > DETECTION FILTER). A
     // disabled type is dropped at the point it's first classified --
     // never logged, counted, or alerted on -- not just hidden after

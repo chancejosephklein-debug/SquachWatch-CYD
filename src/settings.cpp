@@ -93,6 +93,9 @@ static uint8_t     s_rotation = DEFAULT_ROTATION;
 // OFF / 5 / 10. Stored as the number itself rather than an index, so the
 // value in NVS still means something if the choices ever change.
 static uint8_t s_autoQuiet = 0;
+// 0 off, 1..4 the nightly windows in QUIET_WINDOWS (hour start, hour end).
+static uint8_t s_quietHours = 0;
+static const uint8_t QUIET_WINDOWS[5][2] = { {0, 0}, {21, 5}, {22, 6}, {23, 7}, {0, 8} };
 static bool        s_backgroundLocked = false;
 static uint8_t     s_deskBg     = 255;     // 255: not picked yet, follow s_background
 static bool        s_deskActive = false;
@@ -735,6 +738,8 @@ void load() {
     if (s_brightness < 32) s_brightness = 32;
     s_autoQuiet  = s_prefs.getUChar("autoquiet", 0);
     if (s_autoQuiet != 0 && s_autoQuiet != 5 && s_autoQuiet != 10) s_autoQuiet = 0;
+    s_quietHours = s_prefs.getUChar("quietHours", 0);
+    if (s_quietHours > 4) s_quietHours = 0;
     s_minConf    = (Confidence)s_prefs.getUChar("conf", (uint8_t)Confidence::LOW_CONF);
     if ((uint8_t)s_minConf > (uint8_t)Confidence::HIGH_CONF) s_minConf = Confidence::LOW_CONF;
     s_boringMode = s_prefs.getBool("boring", false);
@@ -1336,6 +1341,31 @@ const char* autoQuietLabel() {
 void cycleAutoQuiet() {
     s_autoQuiet = (s_autoQuiet == 0) ? 5 : (s_autoQuiet == 5 ? 10 : 0);
     s_prefs.putUChar("autoquiet", s_autoQuiet);
+}
+
+uint8_t quietHours() { return s_quietHours; }
+
+void cycleQuietHours() {
+    s_quietHours = (uint8_t)((s_quietHours + 1) % 5);
+    s_prefs.putUChar("quietHours", s_quietHours);
+}
+
+const char* quietHoursLabel() {
+    static const char* const N[5] = { "OFF", "21-05", "22-06", "23-07", "00-08" };
+    return N[s_quietHours < 5 ? s_quietHours : 0];
+}
+
+bool quietHoursWindow(uint8_t& startHour, uint8_t& endHour) {
+    if (!s_quietHours || s_quietHours > 4) return false;
+    startHour = QUIET_WINDOWS[s_quietHours][0];
+    endHour   = QUIET_WINDOWS[s_quietHours][1];
+    return true;
+}
+
+bool quietHoursCovers(uint8_t hour) {
+    uint8_t a = 0, b = 0;
+    if (!quietHoursWindow(a, b) || hour >= 24) return false;
+    return a < b ? (hour >= a && hour < b) : (hour >= a || hour < b);
 }
 
 void cycleMinConfidence() {

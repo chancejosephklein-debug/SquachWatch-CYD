@@ -56,5 +56,27 @@ int main() {
        Settings::huntProgress(Settings::Hunt::EYE_STREAK) == 2 &&
        Settings::huntProgress(Settings::Hunt::COUNT) == 0);
 
+    suite("Quiet hours");
+    {
+        ck("off from new", Settings::quietHours() == 0 && !Settings::quietHoursCovers(23));
+        Settings::cycleQuietHours();                 // 21-05
+        ck("21-05 holds at 21 and 4",
+           Settings::quietHoursCovers(21) && Settings::quietHoursCovers(23) &&
+           Settings::quietHoursCovers(0) && Settings::quietHoursCovers(4));
+        ck("21-05 lets 5 and 20 through",
+           !Settings::quietHoursCovers(5) && !Settings::quietHoursCovers(20));
+        Settings::cycleQuietHours();                 // 22-06
+        ck("22-06 holds at 22, lets 6 through", Settings::quietHoursCovers(22) && !Settings::quietHoursCovers(6));
+        Settings::cycleQuietHours();                 // 23-07
+        Settings::cycleQuietHours();                 // 00-08
+        ck("00-08 holds 0 to 7, lets 8 and 23 through",
+           Settings::quietHoursCovers(0) && Settings::quietHoursCovers(7) &&
+           !Settings::quietHoursCovers(8) && !Settings::quietHoursCovers(23));
+        Settings::load();
+        ck("the window survives a restart", Settings::quietHours() == 4 && Settings::quietHoursCovers(3));
+        Settings::cycleQuietHours();                 // wraps to off
+        ck("the cycle wraps back to off", Settings::quietHours() == 0 && !Settings::quietHoursCovers(3));
+    }
+
     return report();
 }

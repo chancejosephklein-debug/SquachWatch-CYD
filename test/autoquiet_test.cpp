@@ -16,6 +16,14 @@
 #include <Arduino.h>
 #include <cstring>
 
+// detection_sim.cpp notes each catch with FieldStats, so the link needs the
+// three Clock calls field_stats.cpp can make. This test never ticks it.
+namespace Clock {
+bool     isSet()     { return false; }
+uint32_t localDay()  { return 0; }
+uint8_t  hour()      { return 0; }
+}
+
 using Gate = DetectionEngine::AlertGate;
 
 static DetectionEngine eng;

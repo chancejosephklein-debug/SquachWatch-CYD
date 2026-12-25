@@ -19,6 +19,7 @@
 #include "squachy.h"
 #include "bingo.h"
 #include "dex.h"
+#include "field_stats.h"
 #include "ui_dex.h"
 #include "ui_clear.h"   // uiClearSampleTile(), for the FONTS preview
 #include "alert_skin.h" // the ALERT CARD page's style names
@@ -115,7 +116,7 @@ static const SettingsRow ALL_ROWS[] = {
     // the StickS3's is FOB, so its way in stays here.
     SettingsRow::BORING_MODE,
 #endif
-    SettingsRow::CONFIDENCE, SettingsRow::AUTO_QUIET,
+    SettingsRow::CONFIDENCE, SettingsRow::AUTO_QUIET, SettingsRow::QUIET_HOURS,
 #if defined(CROWPANEL7)
     // Beside ALERT FILTER and AUTO SNOOZE because it is about alerts: one
     // switch, not a page of knobs like the light. Compiled only for the
@@ -164,10 +165,11 @@ static const SettingsRow ALL_ROWS[] = {
     // -- see APPEARANCE_ROWS. Everything about how he LOOKS is on one page;
     // what stays here is what he DOES.
     SettingsRow::REPLAY_INTRO, SettingsRow::SHOW_OFF, SettingsRow::VIEW_DIARY,
-    SettingsRow::BINGO, SettingsRow::DEX, SettingsRow::CRYPTID_GUIDE,
-#if !defined(SQW_SMALL)   // the arcade rows: 3.5", 2.8" and the wide panels
-    SettingsRow::WHACK, SettingsRow::SAYS,
+    SettingsRow::BINGO, SettingsRow::DEX,
+#if !defined(SQW_SMALL)   // the arcade and stats rows: 3.5", 2.8" and the wide panels
+    SettingsRow::FIELD_STATS, SettingsRow::WHACK, SettingsRow::SAYS,
 #endif
+    SettingsRow::CRYPTID_GUIDE,
 #if SQUACH_MESH
     SettingsRow::JOURNAL,   // random encounters: who has turned up, and how often they roll
 #endif
@@ -486,6 +488,7 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::BORING_MODE:
         case SettingsRow::CONFIDENCE:
         case SettingsRow::AUTO_QUIET:
+        case SettingsRow::QUIET_HOURS:
 #if defined(CROWPANEL7)
         case SettingsRow::BUZZER:
 #endif
@@ -510,6 +513,7 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::VIEW_DIARY:
         case SettingsRow::BINGO:
         case SettingsRow::DEX:
+        case SettingsRow::FIELD_STATS:
         case SettingsRow::WHACK:
         case SettingsRow::SAYS:
         case SettingsRow::CRYPTID_GUIDE:
@@ -1801,6 +1805,9 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
         case SettingsRow::AUTO_QUIET:
             label = "AUTO SNOOZE"; value = Settings::autoQuietLabel();
             break;
+        case SettingsRow::QUIET_HOURS:
+            label = "QUIET HOURS"; value = Settings::quietHoursLabel();
+            break;
 #if defined(CROWPANEL7)
         case SettingsRow::BUZZER:
             // NEW ONLY rather than ON: the value says what the switch does,
@@ -2193,6 +2200,15 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             value = bingoVal;
             break;
         }
+#if !defined(SQW_SMALL)
+        case SettingsRow::FIELD_STATS: {
+            label = "FIELD STATS";
+            static char statsVal[16];
+            snprintf(statsVal, sizeof statsVal, "%lu TODAY >", (unsigned long)FieldStats::today());
+            value = statsVal;
+            break;
+        }
+#endif
         case SettingsRow::CRYPTID_GUIDE:
             label = "CRYPTID FIELD GUIDE";
             value = Squachy::mothmanUnlocked() ? "1/1 >" : "0/1 >";
@@ -2321,6 +2337,7 @@ static bool rowIsDefault(SettingsRow r) {
         case SettingsRow::BORING_MODE:    return !Settings::boringMode();
         case SettingsRow::CONFIDENCE:     return Settings::minConfidence() == Confidence::LOW_CONF;
         case SettingsRow::AUTO_QUIET:     return Settings::autoQuietAfter() == 0;
+        case SettingsRow::QUIET_HOURS:    return Settings::quietHours() == 0;
         case SettingsRow::PRIVACY:        return !Settings::privacyMode();
         case SettingsRow::SEASONAL:       return Settings::seasonal();
         case SettingsRow::LAVA_LAMP:      return Settings::lavaLamp();
@@ -2348,6 +2365,7 @@ static void resetRow(SettingsRow r) {
         case SettingsRow::BORING_MODE:    if (!rowIsDefault(r)) Settings::toggleBoringMode(); break;
         case SettingsRow::CONFIDENCE:     while (!rowIsDefault(r) && guard++ < 8) Settings::cycleMinConfidence(); break;
         case SettingsRow::AUTO_QUIET:     while (!rowIsDefault(r) && guard++ < 8) Settings::cycleAutoQuiet(); break;
+        case SettingsRow::QUIET_HOURS:    while (!rowIsDefault(r) && guard++ < 8) Settings::cycleQuietHours(); break;
         case SettingsRow::PRIVACY:        if (!rowIsDefault(r)) Settings::togglePrivacyMode(); break;
         case SettingsRow::SEASONAL:       if (!rowIsDefault(r)) Settings::toggleSeasonal(); break;
         case SettingsRow::LAVA_LAMP:      if (!rowIsDefault(r)) Settings::toggleLavaLamp(); break;

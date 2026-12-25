@@ -12,6 +12,7 @@
 #include "blackbox.h"
 #include "ota_core.h"
 #include "bingo.h"
+#include "field_stats.h"
 #include "dex.h"
 #include "regulars.h"
 #include "my_alerts.h"
@@ -3162,6 +3163,7 @@ void DetectionEngine::pushLog(const Detection& d) {
     // a bench flood of new trackers back the radio up until the heap went.
     _lifetimeDirty = true;
     Bingo::note(d.type);
+    FieldStats::note(d.type);
     Dex::note(d.type, d.rssi);
     const uint8_t next = (uint8_t)((_sdQHead + 1) % SD_Q_CAP);
     if (next != _sdQTail) { _sdQ[_sdQHead] = d; _sdQHead = next; }

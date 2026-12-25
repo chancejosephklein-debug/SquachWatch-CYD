@@ -238,11 +238,12 @@ who would rather it did not happen.
 
 ## Not games
 
-- **Detection streaks.** Days in a row with at least one detection, and the
-  longest run ever. Almost free, and it gives the daily lines something to
-  talk about.
-- **A day chart.** Detections per hour for the last month, drawn on the desk.
-  Needs the black box, then it is tiny.
+- **Detection streaks.** *Shipped as FIELD STATS (Settings > SQUACHY > FIELD
+  STATS): today and this week, the running and best streak, the busiest hour,
+  the best day, and a chart of today by hour or the last 14 days. A 30-day
+  ring in its own NVS namespace keeps the days the chart and week totals read.*
+- **A day chart.** *Shipped in FIELD STATS as the TODAY BY HOUR and LAST 14
+  DAYS views.*
 - **Egg progress that survives a restart.** *Partly shipped in v1.13.0: the
   starfield eye streak is saved now; the lodge knocks are left out on purpose,
   since they are a quick drum roll that cannot span a restart anyway.* The

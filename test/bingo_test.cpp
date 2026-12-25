@@ -21,6 +21,8 @@ bool     trusted()   { return g_trusted; }
 uint32_t nowEpoch()  { return g_day * 86400u; }
 uint8_t  weekday()   { return (uint8_t)((g_day + 4u) % 7u); }
 uint32_t localDay()  { return g_day; }
+bool     isSet()     { return g_trusted; }
+uint8_t  hour()      { return 12; }
 }
 
 static DetectionEngine eng;

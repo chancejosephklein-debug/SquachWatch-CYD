@@ -18,6 +18,9 @@ bool     g_night   = false;
 bool     trusted()  { return g_trusted; }
 uint32_t nowEpoch() { return g_epoch; }
 bool     night()    { return g_night; }
+bool     isSet()    { return g_trusted; }
+uint32_t localDay() { return g_epoch / 86400u; }
+uint8_t  hour()     { return 12; }
 }
 
 int main() {

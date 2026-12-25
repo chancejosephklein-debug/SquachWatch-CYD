@@ -24,6 +24,7 @@ enum class SettingsRow : uint8_t {
     BORING_MODE,
     CONFIDENCE,
     AUTO_QUIET,     // "AUTO SNOOZE": how often one device may interrupt
+    QUIET_HOURS,    // a nightly window when automatic alerts are held
     DETECTION_FILTER,
     IGNORED_DEVICES,
     POWER_SAVER,
@@ -54,6 +55,7 @@ enum class SettingsRow : uint8_t {
     TIME_ZONE,       // on the DESK MODE page: which zone the real clock shows
     BINGO,           // opens the bingo card
     DEX,             // opens the SQUACHY-DEX
+    FIELD_STATS,     // opens FIELD STATS (not on the small boards)
     WHACK,           // opens WHACK-A-TRACKER (not on the small boards)
     SAYS,            // opens SQUACHY SAYS (not on the small boards)
     DESK_MODE,       // opens the DESK MODE page

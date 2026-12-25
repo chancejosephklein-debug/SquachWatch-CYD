@@ -18,6 +18,7 @@
 // logic that decides what counts as a detection in the first place.
 #include "detection.h"
 #include "trail.h"
+#include "field_stats.h"
 #include <cstring>
 #if defined(CYD_GPS)
 #include "wardrive.h"
@@ -130,6 +131,7 @@ void DetectionEngine::pushLog(const Detection& d) {
         _lifetimeByType[(uint8_t)d.type]++;   // the DEX and the outfits read this
     }
     _lifetimeTotal++;
+    FieldStats::note(d.type);   // the live emulator's FIELD STATS sees injected devices too
 }
 
 // Radio-fed entry points: inert here, nothing calls them in the sim.
