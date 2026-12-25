@@ -12,7 +12,7 @@ Distribution: free Apple ID + Sideloadly, unsigned IPA built by GitHub Actions.
 | Classification | Confidence levels (strong, partial, weak, unknown) from the firmware grade, a heuristic 0–96 match score (never a probability), and the observed advert fields that took part in the match. Legacy CSV rows import as "partial" with the reason shown. |
 | Correlation | `CorrelationEngine`: same app device address → likely; same advert shape under a new address → possible; different type/manufacturer/service set → unrelated; too little shared data → insufficient. Positions use GPS accuracy; sightings over 2 km apart lose the "possible" label. Every result lists its reasons. The four outcomes and their reasons are covered by the Core tests and the Diagnostics self-test. The device card shows the link to other private addresses from stored rows ("Possibly related" count with the advert-shape explanation); there is no separate correlation screen or manual separation control yet. |
 | Profiles | `ProfileBuilder` groups real field records (BLE and Wi-Fi hosts) with an app device address; the store's `profiles` table is rebuilt from `ProfileBuilder` output, so one implementation serves the app and the tests. Test rows and records without a stable address are kept out of profiles and field counts. |
-| History store | `ObservationStore.swift`: local SQLite (WAL) at `Library/Application Support/SquachWatch/intelligence.sqlite`, schema v1 with `PRAGMA user_version` migrations, batched transactional writes on a utility queue every 2 s, statistics and profiles refreshed after a batch that changed data (plus a 1-minute heartbeat), one-time import of existing detection and siren CSV logs (CSV files are never edited or deleted). |
+| History store | `ObservationStore.swift`: local SQLite (WAL) at `Library/Application Support/SquachWatch/intelligence.sqlite`, schema v1 with `PRAGMA user_version` migrations, batched transactional writes on a utility queue every 2 s, statistics refreshed after a batch that changed data, profiles rebuilt after import, after test-row removal, on a 1-minute heartbeat and at most every 20 s during capture (section 13), one-time import of existing detection and siren CSV logs (CSV files are never edited or deleted). |
 | Siren subsystem | Classification moved to `Core/SirenAnalyzer.swift`: same Wail/Yelp/Hi-lo rules, plus sensitivity (Low/Normal/High), confidence, quality and a measurement summary. Tested with synthetic frames; Tester and CI run the same code. |
 | Watch | Field status dashboard: Bluetooth, Location, Wi-Fi, Logging & alerts, Battery & storage, Free Apple ID build (live state and counts, not green when unavailable). Compact/expanded toggle. |
 | Signals | Sort menu (signal, advert count, last heard, newest, name). Device card adds a classification panel (level badge, score, observed fields, signature catalog entry and its limits) and a stored-history panel (sessions, adverts, first stored, best signal, possibly related addresses). |
@@ -74,7 +74,7 @@ Layers:
 - BLE: one row per app device address per scan session (`ble:<device>:<session>`), always `origin = 'production'`. The live devices are captured every 2 s; advert counts are summed per session; signal, position, name, category, classification and quality update in place with `ON CONFLICT` merge rules. The only test rows are the explicit `test:<uuid>` rows written by a Diagnostics demo trigger.
 - Wi-Fi: one row per host per day (`wifi:<ip>:<day>`), updated on each sweep.
 - Siren: one row per event (`siren:<uuid>`), with `metric` = duration in seconds.
-- Batched in `BEGIN IMMEDIATE … COMMIT` every 2 s on one serial utility queue; a failed batch is requeued and the error stays visible in Diagnostics until a later commit succeeds. Statistics and the profile table refresh after any commit that changed data (and once a minute as a heartbeat for the day rollover and file size), and immediately after test-row removal or a demo trigger. A BLE row is queued only when at least one new advert arrived since the previous tick, so a paused scan does not rewrite rows. A device heard again after a 45 s gap returns as a new `BleDevice` with its advert count restarted; a changed first-seen time marks that case and all of its new adverts count again. Field statistics and summaries count `origin = 'production'` rows only; `stats.observations` and `stats.testRows` count every row.
+- Batched in `BEGIN IMMEDIATE … COMMIT` every 2 s on one serial utility queue; a failed batch is requeued and the error stays visible in Diagnostics until a later commit succeeds. Statistics refresh after any commit that changed data (and once a minute as a heartbeat for the day rollover and file size), and immediately after test-row removal or a demo trigger. The profile table is rebuilt after import, after test-row removal, on the heartbeat and at most every 20 s during capture. A BLE row is queued only when at least one new advert arrived since the previous tick, so a paused scan does not rewrite rows. A device heard again after a 45 s gap returns as a new `BleDevice` with its advert count restarted; a changed first-seen time marks that case and all of its new adverts count again. Field statistics and summaries count `origin = 'production'` rows only; `stats.observations` counts production rows and `stats.testRows` counts test rows.
 
 ### Profiles
 
@@ -83,7 +83,7 @@ Rebuilt in `refreshOnQueue()` from production BLE and Wi-Fi host rows with a non
 ### Migration and legacy import
 
 - `PRAGMA user_version` controls migrations; v1 creates the schema. Future versions add one block each in `openAndMigrate()` and raise `AppInfo.dbSchema`.
-- On first launch with v1, existing `squachwatch-*.log` rows become `legacy:ble:<file>:<line>` observations (classification level "partial", factor "Firmware detection log row (confidence grade not stored)", fingerprint from type and name, grade recorded as `GRADE NOT RECORDED`) and existing `siren-*.log` rows become `legacy:siren:<file>:<line>` observations. The import is idempotent (same ids) and sets `meta.backfill_v1 = done`.
+- On first launch with v1, existing `squachwatch-*.log` rows become `legacy:ble:<file>:<line>` observations (classification level "partial", factor "Firmware detection log row (confidence grade not stored)", fingerprint from type and name, grade recorded as `GRADE NOT RECORDED`) and existing `siren-*.log` rows become `legacy:siren:<file>:<line>` observations. Detection CSV rows that carry the demo test address (locally administered prefix `02:5A:51`) are imported with `origin = test`; rows stored by builds before `ddfe78c` carry no marker and stay as stored. The import is idempotent (same ids) and sets `meta.backfill_v1 = done`.
 - CSV logs in `Documents/SquachWatch-Logs` are never modified or deleted by the store. User-visible location exports/retention controls remain unchanged.
 
 ### Privacy and retention
@@ -157,6 +157,7 @@ Fixes made in the review of the overhaul (commits `0b7f285`, `69e3d8d`, `9aad2b1
   first-seen time per device marks that case so its new adverts count again.
 - Statistics and the profile table are rebuilt only when a commit changed data
   (`needsRefresh`), with a once-a-minute heartbeat, instead of every 10 s.
+  (Section 13 adds: profiles are rebuilt at most every 20 s during capture.)
 - Test rows are left out of store field counts (`bleGroups`, `matches`,
   `todayAdverts`, `todayGroups`, `todayMatches`) and of every summary/report
   count (`origin = 'production'`). `stats.observations` and `stats.testRows`
@@ -245,14 +246,15 @@ from this section.
 
 ## 12. Release record
 
-- Source: commit `2656512` (v19 with the interface overhaul and the release
-  hardening in section 13). CI run `51699917556` on `macos-15` succeeded:
-  Core logic tests **164 passed, 0 failed** (read from the uploaded
-  `tests.log` artifact; the previous run `51697530961` at `ddfe78c` compiled
-  and ran them as 163 passed, 1 failed, a fixture error in the new scale test
-  that was fixed in `2656512`), unsigned IPA built and uploaded. A docs-only
+- Source: commit `e10558f` (v19 with the interface overhaul, the release
+  hardening and the audit fixes in section 13). CI run `51703546152` on
+  `macos-15` succeeded: Core logic tests **164 passed, 0 failed** (read from
+  the uploaded `tests.log` artifact; the earlier hardening run `51699917556`
+  at `2656512` gave the same 164 passed, 0 failed, and run `51697530961` at
+  `ddfe78c` gave 163 passed, 1 failed from a fixture error in the new scale
+  test, fixed in `2656512`), unsigned IPA built and uploaded. A docs-only
   commit on top adds this release record.
-- IPA: 5,676,837 bytes, md5 `d5694052b05a1b6ae621c723434638ea`
+- IPA: 5,677,385 bytes, md5 `2ed383a1f9722c4747cd8cd62279509b`
   (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190). v19 strings
   (`intelligence.sqlite`, `alert-history.json`, `Reporting center`,
   `Remove test rows`, `First–last detection`, `Test row`) and the engine
@@ -267,13 +269,13 @@ from this section.
   isolation, full-file log totals, siren interruption handling, throttled
   profile rebuilds, background flush, disabled local ATS, iPhone-only device
   family, test-log capture in CI, 38 new Core checks.
-- Packaging of the final IPA (`2656512`): `Payload/SquachWatch.app` only
+- Packaging of the final IPA (`e10558f`): `Payload/SquachWatch.app` only
   (8 entries, no path traversal); no `_CodeSignature`, no embedded
   provisioning profile, no embedded frameworks, extensions or watch app;
   arm64 executable with minimum iOS 16.0, linked only to system libraries and
   frameworks (`libsqlite3`, SwiftUI, UIKit, CoreBluetooth, CoreLocation,
-  AVFAudio, Accelerate, Network, Combine); `UIDeviceFamily` [1] (iPhone
-  only); `NSAllowsLocalNetworking` true; Bluetooth, location, microphone and
+  AVFAudio, Accelerate, Combine, `libswiftNetwork`); `UIDeviceFamily` [1]
+  (iPhone only; the asset catalog still emits an unused iPad icon file); `NSAllowsLocalNetworking` true; Bluetooth, location, microphone and
   local network usage strings and the 12 Bonjour services present; icon and
   launch assets present. build.log has zero warning lines from `sim/ios`
   sources (the 135 warning lines are in shared `src/` firmware files).
@@ -309,6 +311,9 @@ from this section.
     1 failed (the new scale test compared a FLOCK profile with the AIRTAG
     sample); fixed in `2656512`. This run was the redispatch after run
     `51695521238` hit the 15 min queue timeout.
+  - `2656512` run `51699917556`: success; 164 passed, 0 failed; first build
+    with `UIDeviceFamily` [1] and local ATS; superseded by the audit fixes in
+    `e10558f`. Run `51697935851` hit the 15 min queue timeout before it.
   - Runs `51669802339`, `51674011638`, `51679642563`, `51681758675` (before
     its start), `51683869406`, `51686747649`, `51690097578`, `51693039542`,
     `51695521238` and `51697935851` (duplicate dispatches or 15 min queue
@@ -318,30 +323,41 @@ from this section.
 
 Scope: final code audit, regression pass, performance review, storage
 integrity review, permission review and build verification for v19
-(`2656512`). No iPhone was connected during this work, so nothing here was
+(`e10558f`). No iPhone was connected during this work, so nothing here was
 run on hardware. Everything below was checked by reading the code, by the
-Core tests on the macOS CI runner, and by inspecting the built IPA.
+Core tests on the macOS CI runner, and by inspecting the built IPA. In the
+lists below, "Tests added" items are executed on CI; items under "Reviewed
+and found sound" are code review unless they also appear under "Tests
+added".
 
 ### Fixed in this pass
 - **Test data in field records.** The Diagnostics demo trigger wrote a
   firmware CSV row that looked like a real detection. Demo rows now carry
-  the reserved local-use address `02:5A:51:xx:xx:xx` (`sqw_ios_demo` in
-  `sim/ios/Engine/ios_engine.cpp`). The detection parser (now in
+  a locally administered test prefix `02:5A:51:xx:xx:xx` (`sqw_ios_demo` in
+  `sim/ios/Engine/ios_engine.cpp`; it is not an IEEE-reserved range, so a
+  real private address can collide only with negligible chance). The detection parser (now in
   `Core/DetectionCore.swift` with `TestMarker`) marks those rows. The Log tab
   hides them and says how many it left out, the file menu and ledger count
   field rows only, the drive report leaves them out and counts them, legacy
   import stores them as `origin = test`, and history counts exclude test
-  rows. Demo alerts are logged in alert history as `DEMO`. CSV files are
-  never edited, so demo rows written by builds before `ddfe78c` stay in old
-  CSV files and cannot be told apart from real rows.
+  rows. Demo alerts are logged in alert history as `DEMO`: the trigger sets a
+  pending flag that the next alert screen consumes (3 s expiry), so a real
+  alert is not marked test. CSV files are never edited, so demo rows written
+  by builds before `ddfe78c` stay in old CSV files and cannot be told apart
+  from real rows; stored rows and alerts from those builds are unchanged.
 - **Long detection logs.** The Log ledger, filter counts and drive report
   now use totals over every field row of the open log (records, types,
   strongest signal, first-last time), not only the newest 250 rows kept for
   the list.
 - **Siren audio interruptions.** A call, Siri or media services reset no
   longer leaves a siren event open across the gap: the event closes at the
-  last audio frame, the analysis window is cleared, and a media services
-  reset builds a new audio engine and restarts the listener.
+  last audio frame and the analysis window is cleared. A media services
+  reset discards the invalidated engine without calling into it (no stop,
+  isRunning or removeTap), builds a new engine and restarts the listener if
+  it was on. A closed event is delivered to the siren CSV and history even
+  when stop() or a restart races the hand-off to the main thread. The gap
+  logic in `SirenAnalyzer` is tested; the detector handler is code-reviewed
+  only.
 - **History store performance.** The derived profiles table is rebuilt
   after import, after test-row removal, on the one-minute heartbeat and at
   most every 20 s during live capture (it was rebuilt on every 2 s batch).
@@ -351,6 +367,13 @@ Core tests on the macOS CI runner, and by inspecting the built IPA.
   listed UIDeviceFamily [1,2] and carried an iPad icon).
 - **Local networking.** Info.plist sets NSAllowsLocalNetworking so the HTTP
   banner reads on the joined network are not subject to ATS.
+- **Log filter chips.** The type chips and the All chip count every field
+  row of the open file, like the ledger and drive report (they counted the
+  listed rows only).
+- **Found by the independent audit of this pass and fixed in `e10558f`:**
+  the media-reset handler called into the invalidated audio engine, a
+  closed siren event could be dropped when stop() ran before the main-thread
+  hand-off, and the demo alert was marked by a 3 s wall-clock window.
 
 ### Tests added (Core, macOS runner; 164 pass, 0 fail)
 - demo test-row marker; detection CSV columns, missing columns, CRLF, header
@@ -384,8 +407,9 @@ Core tests on the macOS CI runner, and by inspecting the built IPA.
   (scan capped to /24, 254 hosts, 40 s hard cap); no Wi-Fi publishes
   "Not on Wi-Fi" and writes no rows into the next sweep.
 - Low battery: the battery guard pauses automatic Wi-Fi sweeps at 20% or in
-  Low Power Mode and resumes when charging or when the battery recovers;
-  an unknown battery level is treated as healthy.
+  Low Power Mode. The battery part (20% or less, not charging) clears when
+  the phone charges or the level rises; Low Power Mode clears when the user
+  turns it off. An unknown battery level is treated as healthy.
 - Repeated adverts: per-device delta counts, 0.4 s publish timer, advert cache
   keyed on payload bytes, 45 s device expiry.
 - Restarts: history store, area list, alert history and siren log reload from
@@ -406,6 +430,13 @@ Core tests on the macOS CI runner, and by inspecting the built IPA.
   dense areas grow memory and storage. Old scan files are removed only by the
   Delete old scans action.
 - Demo rows written by builds before `ddfe78c` look like real rows in CSV
-  logs; only new demo rows carry the test address.
+  logs, and rows or alerts those builds already stored are not changed; only
+  new demo rows carry the test address.
+- The open detection log is re-read and parsed in full on the main thread
+  each time the file changes (about every 2 s while detection logging runs),
+  and parsed rows of older log files stay in memory until the file is
+  deleted, so very large detection logs slow the Log tab and cost memory.
+- Lists are capped: alert history 40 rows, siren events shown today 20, area
+  list 500 entries.
 - A free Apple ID build expires after 7 days and must be re-signed with
   Sideloadly.
