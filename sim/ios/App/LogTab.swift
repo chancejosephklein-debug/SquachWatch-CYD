@@ -302,10 +302,9 @@ struct LogTab: View {
         .accessibilityLabel("Log file: \(currentFileTitle)")
     }
 
+    // Counts over every field row of the open file, like the ledger.
     private var logTypeCounts: [LogTypeCount] {
-        var counts: [String: Int] = [:]
-        for entry in log.entries { counts[entry.type, default: 0] += 1 }
-        return counts
+        log.typeCounts
             .map { LogTypeCount(type: $0.key, count: $0.value) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type < $1.type }
     }
@@ -329,7 +328,7 @@ struct LogTab: View {
     private var logFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                CountChip(title: "All", count: log.entries.count, selected: logFilter == nil) {
+                CountChip(title: "All", count: log.rowCount, selected: logFilter == nil) {
                     logFilter = nil
                 }
                 ForEach(logTypeCounts) { item in

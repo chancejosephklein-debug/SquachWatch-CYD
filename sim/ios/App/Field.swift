@@ -136,7 +136,7 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var matchText = ""
     private var matchType = ""
     private var matchAt = Date.distantPast
-    private var demoAt = Date.distantPast
+    private var demoPending = false
 
     override init() {
         super.init()
@@ -207,9 +207,13 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     // Called by EngineController.trigger just before the Diagnostics demo
-    // alert opens, so the alert that follows is logged as test data.
+    // alert opens, so the next alert screen is logged as test data. The flag
+    // is consumed by that alert screen and expires after 3 s.
     func noteDemo() {
-        demoAt = Date()
+        demoPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.demoPending = false
+        }
     }
 
     // Called by BleManager when a device matches the firmware tables (at most
@@ -237,7 +241,8 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false) {
             allowed = fresh && AreaSighting.surveillanceTypes.contains(matchType)
         }
-        let isDemo = Date().timeIntervalSince(demoAt) < 3
+        let isDemo = demoPending
+        demoPending = false
         if allowed {
             log(
                 category: isDemo ? "test" : "detection",

@@ -406,14 +406,20 @@ final class SirenDetector: ObservableObject {
     private func closeActiveEvent() {
         let gen = mainSession
         queue.async { [weak self] in
-            guard let self = self, self.running, self.session == gen else { return }
+            // No running check here: stop() bumps mainSession first, so a
+            // stop that follows this call must not discard the event.
+            guard let self = self, self.session == gen else { return }
             let event = self.closeActiveEventOnQueue(at: self.lastFrameTime)
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.running, self.mainSession == gen else { return }
-                if self.detected { self.detected = false }
-                if !self.pattern.isEmpty { self.pattern = "" }
-                if self.confidence != 0 { self.confidence = 0 }
-                self.qualityText = ""
+                guard let self = self else { return }
+                if self.mainSession == gen, self.running {
+                    if self.detected { self.detected = false }
+                    if !self.pattern.isEmpty { self.pattern = "" }
+                    if self.confidence != 0 { self.confidence = 0 }
+                    self.qualityText = ""
+                }
+                // The event is delivered even if the detector stopped or
+                // restarted while this crossed to the main thread.
                 if let event = event { self.onEnded?(event) }
             }
         }
@@ -451,13 +457,42 @@ final class SirenDetector: ObservableObject {
     }
 
     // Main thread. A media services reset invalidates the audio engine and
-    // its tap. Stop, build a new engine and start again when the listener was
-    // running (permission is checked again).
+    // its tap. Do not call into the old engine (no isRunning, stop or
+    // removeTap): close any event at its last audio frame, drop the engine,
+    // build a new one and start again when the listener was on (permission
+    // is checked again).
     private func handleMediaReset() {
-        guard listening || running else { return }
-        stop()
+        let wasOn = listening || running
+        guard wasOn || tapInstalled else { return }
+        closeActiveEvent()
+        mainSession += 1
+        running = false
+        tapInstalled = false
+        listening = false
         engine = AVAudioEngine()
-        start()
+        queue.async {
+            self.analyzer.reset()
+            self.recentDb.removeAll()
+            self.activeSince = nil
+            self.activePattern = ""
+            self.fired = false
+            self.lastFrameTime = 0
+            self.lastConfidence = 0
+            self.lastQualityText = ""
+            self.lastPublish = 0
+        }
+        FieldAudio.releaseRecording()
+        detected = false
+        pattern = ""
+        confidence = 0
+        qualityText = ""
+        spectrum = Array(repeating: 0, count: SirenDetector.barCount)
+        levelDb = -90
+        proximity = "—"
+        trend = "Steady"
+        toneHz = 0
+        statusText = "Microphone off"
+        if wasOn { start() }
     }
 
     // Stops the microphone and hands the audio session back to other audio.
@@ -632,18 +667,21 @@ final class SirenDetector: ObservableObject {
             DispatchQueue.main.async {
                 // Frames queued before stop() (or from an earlier listening
                 // run) must not repaint the scope or fire a callout.
-                guard self.running, self.mainSession == gen else { return }
-                if abs(self.levelDb - level) >= 0.5 { self.levelDb = level }
-                if self.proximity != prox { self.proximity = prox }
-                if self.trend != tr { self.trend = tr }
-                if self.toneHz != hzInt { self.toneHz = hzInt }
-                if self.spectrum != bars { self.spectrum = bars }
-                if self.detected != isDet { self.detected = isDet }
-                if self.pattern != pat { self.pattern = pat }
-                if self.statusText != status { self.statusText = status }
-                if self.confidence != conf { self.confidence = conf }
-                if self.qualityText != qual { self.qualityText = qual }
-                if startedNow { self.onDetected?(pat.isEmpty ? "Siren" : pat, level) }
+                if self.running, self.mainSession == gen {
+                    if abs(self.levelDb - level) >= 0.5 { self.levelDb = level }
+                    if self.proximity != prox { self.proximity = prox }
+                    if self.trend != tr { self.trend = tr }
+                    if self.toneHz != hzInt { self.toneHz = hzInt }
+                    if self.spectrum != bars { self.spectrum = bars }
+                    if self.detected != isDet { self.detected = isDet }
+                    if self.pattern != pat { self.pattern = pat }
+                    if self.statusText != status { self.statusText = status }
+                    if self.confidence != conf { self.confidence = conf }
+                    if self.qualityText != qual { self.qualityText = qual }
+                    if startedNow { self.onDetected?(pat.isEmpty ? "Siren" : pat, level) }
+                }
+                // A finished siren event is saved even if the detector was
+                // stopped or restarted while this crossed to the main thread.
                 if let event = event { self.onEnded?(event) }
             }
         }
