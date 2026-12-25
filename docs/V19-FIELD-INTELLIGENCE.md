@@ -417,9 +417,10 @@ added".
   marked Interrupted.
 
 ### Limits that remain (iOS and scope)
-- Nothing was exercised on an iPhone in this pass: no screen, gesture,
-  permission dialog, Sideloadly install, call interruption or low battery
-  event was observed live.
+- No iPhone was exercised in the audit pass itself. A separate hardware
+  check after the audit installed this build on an iPhone and checked the
+  screens, gestures and files listed in section 14; call interruption,
+  permission dialogs and battery events were still not observed live.
 - iOS stops BLE scanning, location and the Wi-Fi sweep when the app is in the
   background; the siren listener and spoken alerts run only in the foreground.
 - A scan session cut off by a crash is readable as Interrupted, but its last
@@ -440,3 +441,132 @@ added".
   list 500 entries.
 - A free Apple ID build expires after 7 days and must be re-signed with
   Sideloadly.
+
+## 14. Hardware check on the iPhone (24–25 December 2026)
+
+First run of v19 on a physical iPhone. Device: iPhone14,7, iOS 27.2.1
+(build 24B156), USB. Build: `.live/Squatcher-v19.ipa` (md5
+`2ed383a1f9722c4747cd8cd62279509b`, the CI artifact of run `51703546152`),
+installed over v18 with Sideloadly under the same bundle ID so the data
+container was kept. `apps list` after install: version 19.0, build 190,
+display name Squatcher, `UIDeviceFamily` [1]. No source file was changed for
+this check.
+
+### Setup and data safety
+
+- All 63 files in the v18 Documents folder were hashed before the install
+  and compared after the first launch: 63 of 63 md5 values identical
+  (`SquachWatch-Logs` detection logs, siren log state, area list, Wigle
+  CSV, drive report and 58 scan files).
+- The first launch created `Library/Application Support/SquachWatch/` with
+  `intelligence.sqlite` (+ WAL/SHM) and `nvs/`. `PRAGMA user_version` 1,
+  `PRAGMA quick_check` ok, tables `meta`, `observations`, `profiles`.
+  `meta`: `backfill_v1 = done`, `backfill_rows = 12`.
+- Legacy import: 12 rows `legacy:ble:squachwatch-YYYYMMDD.log:N` (11 from
+  `squachwatch-20261222.log`, 1 from `squachwatch-20261223.log`), level
+  `partial`, scores 67 (AIRTAG) and 64 (FLOCK), quality Fair, note
+  "Imported from a firmware detection log"; times, RSSI -50, positions and
+  accuracy match the CSV rows. No legacy siren rows (the siren log did not
+  exist yet). CSV files were not edited.
+- Live capture wrote production rows while the app ran: 252 BLE session
+  rows, 20 Wi-Fi host rows and 2 siren rows at the last pull (7:46 PM),
+  with 135 profiles at that time. Example BLE row:
+  `ble:<MAC>:s<session>`, adverts counted per 2 s tick, RSSI, position
+  ±2–7 m, session key.
+
+### What was checked on the phone
+
+- **Watch**: header "SquatchWatch 1.56.0 · 19.0 Field Intelligence" and
+  the Field status card live: Bluetooth scanning with growing advert
+  counts, location ±6–8 m, Wi-Fi sweep progress (`Checking 59 of 253
+  hosts · 23%` to 253 hosts), Wi-Fi summary (`Wi-Fi · 10.0.0.145 · router
+  10.0.0.1 · 20 hosts · 0 flagged`), Logging & alerts (`Scan file open`,
+  speech/siren callout on), Battery & storage (percent, Charging, guard,
+  free space), Free Apple ID build row, Compact/Expand.
+- **Signals**: Nearby Bluetooth table and counts, sort menu (choosing
+  Advert count reordered the rows), category chips, device card
+  classification panel (`NONE`, "No signature match", heuristic score note,
+  level, signal, sparkline) and the History on this iPhone panel
+  (sessions, adverts, first stored, best stored signal, possibly related),
+  which refreshed while the card stayed open; Wi-Fi & network card with
+  20 hosts and a fresh sweep.
+- **Radar**: siren radar off state; Listen meter live (level, tone);
+  Recent siren events list with the CLASSIFIED TONE badge; Field controls
+  (siren sensitivity Low/Normal/High, alert switches, Power) and that High
+  stayed selected after a force-quit and relaunch. The microphone test
+  classified 4.6 s and 12.3 s of room sound as Yelp (peak -10.8 and
+  -10.3 dBFS, Close): a false positive from ambient sound, within the
+  heuristic's stated limits. Both events were stored as production siren
+  rows, written to `siren-20261224.log`, and logged two alert-history
+  entries ("Siren detected · Yelp").
+- **Log**: Detections ledger; legacy days selectable (Dec 23: 1 FLOCK;
+  Dec 22: 11 detections, 2 types, FLOCK 9, AIRTAG 2); chips filter
+  (AIRTAG → 2 rows); typed search (virtual keyboard, "flock": no-match
+  message with AIRTAG selected, matching FLOCK rows with All); detail sheet
+  with every column and the raw log row; Scans list with `Scanning now`,
+  `App went to background` and `Interrupted` states; Report center preview
+  for Daily (Text and JSON) and Weekly (JSON), files
+  `report-daily-*.txt`, `report-daily-*.json`, `report-weekly-*.json` in
+  `SquachWatch-Logs/Reports`; the JSON parsed with keys `app_version`,
+  `firmware_version`, `generated_at`, `report`, `sections`, `title`,
+  `limitations` (7 entries); the share sheet opened for the JSON file; a
+  Daily report rebuilt while a demo row existed said "No detections in this
+  log." and "Test rows left out: 1".
+- **Tester (Diagnostics)**: Run self-tests gave 20/20 pass (8 diagnostics +
+  12 siren checks, "1 run"); Permissions & hardware rows (Bluetooth
+  Scanning, Location ±2–4 m, Microphone Off/Allowed, battery and free
+  space); Build & history store rows (schema v1, file size, counts); Demo
+  trigger twice: each run opened the Watch alert screen with test address
+  `02:5A:51:...`, wrote one `test:<uuid>` row (`origin = test`, device key
+  `tester:demo`, no position) and one row in `squachwatch-20261224.log`; the
+  test rows stayed out of the field observation count and profiles; Log
+  Detections for Today showed 0 rows with the test-row note. Alert history:
+  1 DEMO entry (`demo: true` in `alert-history.json`); Ack marked one row
+  ACKNOWLEDGED; in a second run (one DEMO entry) Acknowledge all marked the
+  row ACKNOWLEDGED and Clear history removed the panel and wrote `[]`.
+  Remove test rows deleted the test rows (DB pulled: 0 test rows, legacy
+  rows still 12) and left the CSV file untouched.
+- **Background and relaunch**: bringing another app to the front closed
+  the scan with reason `background` and returning opened a new scan; a
+  SIGKILL of the app left the live scan without an end line and the Scans
+  list showed `Interrupted`; launching again started on Watch, resumed
+  scanning in a new session and wrote a new scan file, ran the Wi-Fi sweep,
+  kept `backfill_v1 = done` / `backfill_rows = 12`, kept the 12 legacy rows
+  without duplicates, kept alert history `[]`, and rebuilt profiles without
+  test rows (0 test rows).
+
+### Cleanup after the check
+
+- Removed from the phone: the six test report files created by the Report
+  center checks and `squachwatch-20261224.log` (2 rows, both demo rows with
+  the test address). `Reports` again holds only `drive-report-20261224.txt`.
+- Kept: 63 of 63 original files with the pre-install hashes; the live
+  session data (history rows, 8 new scan files opened between 6:16 PM and
+  7:39 PM, `siren-20261224.log` with the two Yelp events, which remain as
+  production siren rows). Alert history was cleared to `[]`.
+- After the final relaunch (7:46 PM) the phone was taken over by the user
+  (another app came to the foreground), so no more input was sent.
+
+### Not checked live
+
+- Real call/Siri interruption and the media-services reset; battery guard
+  at 20% or less and Low Power Mode; tracked-device lost alarm (50 s);
+  known-spot reminder (200 m); Surveillance types only; a real siren (Wail
+  or Hi-lo; only room sound classified as Yelp); spoken callout audio
+  heard; haptics felt; permission dialogs and a first-run prompt (no
+  permission reset was done); Wi-Fi failure; low-storage warning; Full
+  Screen enter/exit; Dim screen; Delete old scans; Light scan files; area
+  scan and Track this device; the Bluetooth, Wi-Fi, Siren and Area report
+  previews; and all v18 items still unverified.
+- Diagnostics "Today" row shows `flushed 6:16:25 PM`: the value is
+  `store.lastUpdated`, set when the store starts, not on later flushes
+  (wording only; the store kept writing rows during the session).
+- One event was not explained: between 7:24 and 7:28 PM
+  `alert-history.json` became `[]` (file mtime 7:25 PM) and the app went to
+  the background and back at 7:25:29–7:25:37 PM (scan headers). A repeat
+  test (demo entry, Tester sheet, the same drag-to-dismiss, file pulled at
+  once) kept the entry, and in the app only the Clear history button writes
+  an empty array. The phone was also put into other apps by the user at
+  7:09 PM and 7:46 PM, so a tap on Clear history while the sheet was open
+  cannot be excluded. Treat this as unexplained, not as a confirmed defect;
+  the alert-history controls were then verified directly.
