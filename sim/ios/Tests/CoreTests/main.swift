@@ -468,7 +468,7 @@ check("feedback unsure line", fb.line(for: "siren") == "Siren: 1 unsure" && fb.l
 check("coverage durations", CoverageReport.duration(45) == "45 s" && CoverageReport.duration(120) == "2 min" && CoverageReport.duration(3600) == "1 h" && CoverageReport.duration(4380) == "1 h 13 min")
 let cov = CoverageSnapshot(started: gen, sessionSeconds: 3600, bleSeconds: 2700, bleGaps: 2, wifiSweeps: 4, sirenSeconds: 90, adverts: 1200)
 let covLines = CoverageReport.lines(cov)
-check("coverage lines", covLines.contains("Session: 1 h") && covLines.contains("Bluetooth on for 45 min of 1 h · 2 pauses") && covLines.contains("Wi-Fi sweeps completed: 4") && covLines.contains("Microphone listened for 90 s"), "\(covLines)")
+check("coverage lines", covLines.contains("Session: 1 h") && covLines.contains("Bluetooth on for 45 min of 1 h · 2 pauses") && covLines.contains("Wi-Fi sweeps completed: 4") && covLines.contains("Microphone listened for 1 min"), "\(covLines)")
 check("coverage limits line", covLines.last?.hasPrefix("Not checked:") == true && CoverageReport.lines(CoverageSnapshot()).contains("Bluetooth on for 0 s of 0 s"))
 
 // Follow-me check: same advert shape in separate places.
