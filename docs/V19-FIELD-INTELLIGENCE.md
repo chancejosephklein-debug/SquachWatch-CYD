@@ -188,24 +188,77 @@ Known remaining limits found in the review (not fixed; documented):
   writes them. No map screen, quiet hours, session comparison UI, history
   pagination, per-kind location retention or PDF export.
 
-## 11. Release record
+## 11. Interface overhaul
 
-- Source: commit `db62704` (v19). CI run `51686755346` on `macos-15` succeeded:
-  Core tests 126 passed, 0 failed; unsigned IPA built and uploaded. A docs-only
-  commit on top adds this release record.
-- IPA: 7,695,776 bytes, md5 `7eddb383f34bdb3e87d6c2fb712165ec`
-  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190); v19 strings
-  (`intelligence.sqlite`, `alert-history.json`, `Reporting center`,
-  `Remove test rows`) and the engine symbols are in the binary.
-- Install and live checks: **not done** for v19. The iPhone was not connected
-  over USB or Wi-Fi during the build, so the phone still has v18
-  (`1a423e5`). Steps when the phone is connected: keep it on the Home screen,
-  run `.live/start_v17.ps1`, read `Get-Process sideloadly | Select Id,
-  MainWindowHandle`, put those in `PROC`/`HWND` of `.live/install_v18.py`, run
-  `python .live/install_v18.py`, then check the Watch field status panel,
-  Signals sort and device detail, Radar sensitivity and events, Log > Report
-  kinds and JSON, Diagnostics self-tests and test-row removal, and that v18
-  features still work (scan, CSV logs, alerts, battery guard, full screen).
+A product-design and interaction pass rebuilt the five tabs on one shared set
+of components. No detection algorithm, stored format, CSV log, report builder
+or working control changed.
+
+Shared components (`Theme.swift`): `ReadoutStrip` (with `Metric` and
+`StripDivider`) is the one instrument row; `PanelLabel` is the one small caps
+label inside a panel; `InstrumentSection` is one page section (section header,
+panel, optional one-line note). `Readout` labels use the secondary text colour
+so the small caps stay readable. The tab order in `ContentView` is Watch,
+Radar, Signals, Log, Look (live display, instruments, observations, records,
+character).
+
+- **Watch (command interface)**: brand header, display bezel, Full Screen
+  button, then one Field status card. The card starts with three readouts
+  (Bluetooth, adverts, location) and one live radio line (groups, classified,
+  last advert). The expanded rows cover only what the strip does not show:
+  Wi-Fi scan, logging and alerts, battery and storage, free Apple ID signing.
+  Compact keeps the strip and the radio line. The Wi-Fi card under it is
+  unchanged except for a shorter note.
+- **Signals (observation workstation)**: sensor rows (Bluetooth with
+  Pause/Resume, location), then the Nearby Bluetooth table: tracked-device
+  card, search / Flagged / sort row, category sidebar, column header
+  (Device, dBm) and device rows. Area scan puts its radius and scope chips
+  inside its panel. Wi-Fi and the local network share one card: Wi-Fi scan row
+  with Scan button, local network row, host summary, Wi-Fi host rows and
+  Bonjour devices.
+- **Radar (instrumentation)**: the siren card adds a meter strip (level, tone,
+  heuristic confidence, pattern) and one line that explains it or shows the
+  quality text. Recent events carry a CLASSIFIED TONE badge. Flagged blip rows
+  open the device card. Field controls are grouped as Siren sensitivity,
+  Alerts and Power. The pre-drive check keeps its rows.
+- **Log (records)**: Detections opens with a ledger strip (records, types,
+  strongest, latest) and a toolbar row with the search field and a file menu
+  that lists every day log. Type chips and the records list follow. The Report
+  screen keeps its sections and adds a Report kind label.
+- **Look (character)**: live CLEAR preview, a "NOW ON THE WATCH" strip with the
+  current character, outfit and holiday state, and one Wardrobe panel with a
+  sideways chip row for the character, a sideways chip row for the outfit, and
+  the holiday overlay switch.
+
+Notes on every tab were shortened to one limitation line per section. The
+detail sheets (device, log record, Wi-Fi device, scan session, scan device,
+area sighting, Diagnostics) keep their panel layout. The README feature
+descriptions written before v19 describe the v18 layout where they differ
+from this section.
+
+## 12. Release record
+
+- Source: commit `53dc9b6` (v19 with the interface overhaul). CI run `51690106234` on
+  `macos-15` succeeded: Core tests passed (126; count unchanged from run
+  `51681758675`), unsigned IPA built and uploaded. A docs-only commit on top
+  adds this release record.
+- IPA: 7724667 bytes, md5 `d66bddf3f7002f245a97c566b8c537da` (`.live/Squatcher-v19.ipa`), Info.plist
+  19.0 (190). v19 strings (`intelligence.sqlite`, `alert-history.json`,
+  `Reporting center`, `Remove test rows`) and the engine symbols are in the
+  binary.
+- Install and live checks: **not done** for v19 or for the interface
+  overhaul. The iPhone was not connected over USB or Wi-Fi during the build
+  (ping and usbmux found no phone), so the phone still has v18 (`1a423e5`).
+  The new layouts were not viewed on a device; the checks that did run are the
+  CI build and Core tests, the tree-sitter syntax parse of all Swift files and
+  the brace balance check. Steps when the phone is connected: keep it on the
+  Home screen, run `.live/start_v17.ps1`, read `Get-Process sideloadly |
+  Select Id, MainWindowHandle`, put those in `PROC`/`HWND` of
+  `.live/install_v18.py`, run `python .live/install_v18.py`, then check every
+  tab and detail sheet, the tab order, every sheet open and close, the new
+  Radar blip row device card, the Log file menu, the Look wardrobe rows, the
+  Watch compact and expanded states, and that v18 behavior still works (scan,
+  CSV logs, alerts, battery guard, full screen, area scan).
 - Earlier v19 build attempts:
   - `44c0918` run `51671917728`: Core test compile failed (fixture names
     shadowed functions in `SirenSelfTest.runAll()`).
@@ -214,7 +267,8 @@ Known remaining limits found in the review (not fixed; documented):
   - `9630768` run `51676709437`: success; superseded by the review fixes.
   - `24cbdcf` run `51681758675`: success; superseded by the review fixes.
   - `9aad2b1` run `51683886933`: success; superseded by the audit follow-up.
-  - `db62704` run `51686755346`: success (final build).
+  - `db62704` run `51686755346`: success; superseded by the interface overhaul.
+  - `53dc9b6` run `51690106234`: success (final build, interface overhaul).
   - Runs `51669802339`, `51674011638`, `51679642563`, `51681758675` (before
-    its start), `51683869406` and `51686747649` (duplicate dispatches) were
-    cancelled in the runner queue and dispatched again.
+    its start), `51683869406`, `51686747649` and `51690097578` (duplicate
+    dispatches) were cancelled in the runner queue and dispatched again.
