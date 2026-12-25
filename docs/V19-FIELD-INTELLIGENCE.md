@@ -141,7 +141,7 @@ Rebuilt in `refreshOnQueue()` from production BLE and Wi-Fi host rows with a non
 ## 9. Build, install and re-sign
 
 - Build: push to `master`, run `.live/gh_dispatch.py` (workflow_dispatch, unsigned IPA), wait for the run, fetch the artifact with `.live/get_artifact.py <run_id>`, copy to `.live/Squatcher-v19.ipa`.
-- Install (free Apple ID): keep the iPhone on the Home screen, start Sideloadly from `.live/start_v17.ps1`, update `PROC`/`HWND` in `.live/install_v18.py` from `Get-Process sideloadly | Select Id, MainWindowHandle`, run `python .live/install_v18.py`. It checks the label and Start button, waits for the hash and 100%.
+- Install (free Apple ID): keep the iPhone on the Home screen, start Sideloadly from `.live/start_v17.ps1`, update `PROC`/`HWND` in `.live/install_v19.py` from `Get-Process sideloadly | Select Id, MainWindowHandle`, keep the v19 IPA at `.live/SquachWatch-unsigned.ipa`, run `python .live/install_v19.py`. It checks the label (`SquachWatch-uns`) and the Start button, then waits for the md5 of that IPA and 100%.
 - Re-sign: a free Apple ID provisioning profile expires 7 days after install. The app reads the real expiry from `embedded.mobileprovision` and shows it on Watch, Radar (Pre-drive check) and Diagnostics. Install the current IPA again with Sideloadly before that date.
 - Workflow changes: `ios-unsigned.yml` now runs the Core logic tests before the build, captures `build.log`, uploads it with `if: always()`, and fails on test or build errors.
 
@@ -281,19 +281,11 @@ from this section.
   sources (the 135 warning lines are in shared `src/` firmware files).
   Sideloadly: unsigned IPA for re-signing with a free Apple ID; no restricted
   entitlements are used; the build expires after 7 days.
-- Install and live checks: **not done** for v19 or for the interface
-  overhaul. The iPhone was not connected over USB or Wi-Fi during the build
-  (ping and usbmux found no phone), so the phone still has v18 (`1a423e5`).
-  The new layouts were not viewed on a device; the checks that did run are the
-  CI build and Core tests, the tree-sitter syntax parse of all Swift files and
-  the brace balance check. Steps when the phone is connected: keep it on the
-  Home screen, run `.live/start_v17.ps1`, read `Get-Process sideloadly |
-  Select Id, MainWindowHandle`, put those in `PROC`/`HWND` of
-  `.live/install_v18.py`, run `python .live/install_v18.py`, then check every
-  tab and detail sheet, the tab order, every sheet open and close, the new
-  Radar blip row device card, the Log file menu, the Look wardrobe rows, the
-  Watch compact and expanded states, and that v18 behavior still works (scan,
-  CSV logs, alerts, battery guard, full screen, area scan).
+- Install and live checks: not done during this release pass (no iPhone was
+  connected during the build; the checks were the CI build and Core tests,
+  the tree-sitter syntax parse of all Swift files and the brace balance
+  check). This build was then installed on the iPhone with Sideloadly and
+  checked live; the hardware record is section 14.
 - Earlier v19 build attempts:
   - `44c0918` run `51671917728`: Core test compile failed (fixture names
     shadowed functions in `SirenSelfTest.runAll()`).
@@ -469,7 +461,7 @@ this check.
   accuracy match the CSV rows. No legacy siren rows (the siren log did not
   exist yet). CSV files were not edited.
 - Live capture wrote production rows while the app ran: 252 BLE session
-  rows, 20 Wi-Fi host rows and 2 siren rows at the last pull (7:46 PM),
+  rows, 20 Wi-Fi host rows and 2 siren rows at the last pull (about 7:47 PM),
   with 135 profiles at that time. Example BLE row:
   `ble:<MAC>:s<session>`, adverts counted per 2 s tick, RSSI, position
   ±2–7 m, session key.
@@ -479,10 +471,10 @@ this check.
 - **Watch**: header "SquatchWatch 1.56.0 · 19.0 Field Intelligence" and
   the Field status card live: Bluetooth scanning with growing advert
   counts, location ±6–8 m, Wi-Fi sweep progress (`Checking 59 of 253
-  hosts · 23%` to 253 hosts), Wi-Fi summary (`Wi-Fi · 10.0.0.145 · router
-  10.0.0.1 · 20 hosts · 0 flagged`), Logging & alerts (`Scan file open`,
-  speech/siren callout on), Battery & storage (percent, Charging, guard,
-  free space), Free Apple ID build row, Compact/Expand.
+  hosts · 23%` to `236 of 253 hosts · 93%`, then the summary), Wi-Fi summary
+  (`Wi-Fi · 10.0.0.145 · router 10.0.0.1 · 20 hosts · 0 flagged`), Logging &
+  alerts (`Scan file open`, speech/siren callout on), Battery & storage
+  (percent, Charging, guard, free space), Free Apple ID build row.
 - **Signals**: Nearby Bluetooth table and counts, sort menu (choosing
   Advert count reordered the rows), category chips, device card
   classification panel (`NONE`, "No signature match", heuristic score note,
@@ -521,11 +513,13 @@ this check.
   `tester:demo`, no position) and one row in `squachwatch-20261224.log`; the
   test rows stayed out of the field observation count and profiles; Log
   Detections for Today showed 0 rows with the test-row note. Alert history:
-  1 DEMO entry (`demo: true` in `alert-history.json`); Ack marked one row
-  ACKNOWLEDGED; in a second run (one DEMO entry) Acknowledge all marked the
-  row ACKNOWLEDGED and Clear history removed the panel and wrote `[]`.
-  Remove test rows deleted the test rows (DB pulled: 0 test rows, legacy
-  rows still 12) and left the CSV file untouched.
+  after the two siren alerts and a demo alert it held 3 entries
+  (`alert-history.json`: 2 siren rows + 1 DEMO row with `demo: true`); Ack on
+  the top siren row marked it ACKNOWLEDGED. After the event in "Notes and
+  open items" emptied the list, a new demo alert gave one DEMO entry:
+  Acknowledge all marked it ACKNOWLEDGED and Clear history removed the panel
+  and wrote `[]`. Remove test rows deleted the test rows (DB pulled: 0 test
+  rows, legacy rows still 12) and left the CSV file untouched.
 - **Background and relaunch**: bringing another app to the front closed
   the scan with reason `background` and returning opened a new scan; a
   SIGKILL of the app left the live scan without an end line and the Scans
@@ -544,8 +538,8 @@ this check.
   session data (history rows, 8 new scan files opened between 6:16 PM and
   7:39 PM, `siren-20261224.log` with the two Yelp events, which remain as
   production siren rows). Alert history was cleared to `[]`.
-- After the final relaunch (7:46 PM) the phone was taken over by the user
-  (another app came to the foreground), so no more input was sent.
+- After the final relaunch (about 7:46 PM) another app came to the
+  foreground and was in active use, so no more input was sent.
 
 ### Not checked live
 
@@ -555,18 +549,22 @@ this check.
   or Hi-lo; only room sound classified as Yelp); spoken callout audio
   heard; haptics felt; permission dialogs and a first-run prompt (no
   permission reset was done); Wi-Fi failure; low-storage warning; Full
-  Screen enter/exit; Dim screen; Delete old scans; Light scan files; area
-  scan and Track this device; the Bluetooth, Wi-Fi, Siren and Area report
-  previews; and all v18 items still unverified.
-- Diagnostics "Today" row shows `flushed 6:16:25 PM`: the value is
-  `store.lastUpdated`, set when the store starts, not on later flushes
-  (wording only; the store kept writing rows during the session).
+  Screen enter/exit; the Watch Compact layout (only the expanded card was
+  seen); Dim screen; Delete old scans; Light scan files; area scan and
+  Track this device; the Bluetooth, Wi-Fi, Siren and Area report previews;
+  and all v18 items still unverified.
+
+### Notes and open items
+
 - One event was not explained: between 7:24 and 7:28 PM
   `alert-history.json` became `[]` (file mtime 7:25 PM) and the app went to
   the background and back at 7:25:29–7:25:37 PM (scan headers). A repeat
   test (demo entry, Tester sheet, the same drag-to-dismiss, file pulled at
   once) kept the entry, and in the app only the Clear history button writes
-  an empty array. The phone was also put into other apps by the user at
-  7:09 PM and 7:46 PM, so a tap on Clear history while the sheet was open
-  cannot be excluded. Treat this as unexplained, not as a confirmed defect;
-  the alert-history controls were then verified directly.
+  an empty array. The phone was also in other apps at 7:09 PM and 7:46 PM,
+  so a tap on Clear history while the sheet was open cannot be excluded.
+  Treat this as unexplained, not as a confirmed defect; the alert-history
+  controls were then verified directly.
+- Diagnostics "Today" row shows `flushed 6:16:25 PM`: the value is
+  `store.lastUpdated`, set when the store starts, not on later flushes
+  (wording only; the store kept writing rows during the session).
