@@ -693,8 +693,8 @@ final class ObservationStore: ObservableObject {
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let first = Date(timeIntervalSince1970: self.colDouble(stmt, 3))
                 let last = Date(timeIntervalSince1970: self.colDouble(stmt, 4))
-                let lat = self.colOptDouble(stmt, 8).map { String(format: "%.6f", $0) } ?? ""
-                let lon = self.colOptDouble(stmt, 9).map { String(format: "%.6f", $0) } ?? ""
+                let lat = self.colOptDouble(stmt, 7).map { String(format: "%.6f", $0) } ?? ""
+                let lon = self.colOptDouble(stmt, 8).map { String(format: "%.6f", $0) } ?? ""
                 let fields: [String] = [
                     self.colText(stmt, 0),
                     self.colText(stmt, 1),
@@ -705,13 +705,13 @@ final class ObservationStore: ObservableObject {
                     self.colOptInt(stmt, 6).map { String($0) } ?? "",
                     lat,
                     lon,
+                    self.colText(stmt, 9),
                     self.colText(stmt, 10),
                     self.colText(stmt, 11),
                     self.colText(stmt, 12),
                     self.colText(stmt, 13),
-                    self.colText(stmt, 14),
-                    String(self.colInt(stmt, 15)),
-                    self.colText(stmt, 16),
+                    String(self.colInt(stmt, 14)),
+                    self.colText(stmt, 15),
                 ]
                 out += fields.map(esc).joined(separator: ",") + "\n"
             }
