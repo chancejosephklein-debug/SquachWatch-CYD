@@ -6,10 +6,16 @@ name: Build unsigned iPhone app
 # personal Apple ID (for your own iPhone only).
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label (macos-15, macos-26, xcode-27)"
+        required: false
+        default: "macos-15"
+        type: string
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
