@@ -241,6 +241,7 @@ struct DriveReportView: View {
     @ObservedObject var area: AreaSightingsStore
     @ObservedObject var siren: SirenLogStore
     @ObservedObject var wifi: WifiLanScanner
+    @ObservedObject var nearbyWifi: NearbyWifiSensor
     @ObservedObject var store: ObservationStore
 
     @AppStorage(FieldKeys.retentionDays) private var retention = 30
@@ -255,6 +256,8 @@ struct DriveReportView: View {
     @State private var confirmDelete = false
     @State private var deleteMessage = ""
     @State private var areaFileExists = false
+    @State private var deleteCount = 0
+    @State private var deleteBytes = 0
 
     private struct RetentionChoice: Identifiable {
         let days: Int
@@ -283,14 +286,14 @@ struct DriveReportView: View {
         .onChange(of: formatRaw) { _ in rebuild() }
         .onChange(of: store.ready) { _ in rebuild() }
         .confirmationDialog(
-            "Delete scan files older than \(retention) days?",
+            "Delete \(deleteCount) scan \(deleteCount == 1 ? "file" : "files") older than \(retention) days?",
             isPresented: $confirmDelete,
             titleVisibility: .visible
         ) {
             Button("Delete old scans", role: .destructive) { deleteOld() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The running scan and the detection logs stay. This cannot be undone.")
+            Text("Removes \(DriveReport.sizeText(deleteBytes)) from SquachWatch-Logs/Scans. The running scan and the detection logs stay. This cannot be undone.")
         }
     }
 
@@ -327,6 +330,8 @@ struct DriveReportView: View {
                 glanceRow("Area list", area.sightings.isEmpty ? "No saved sightings" : "\(area.sightings.count) saved")
                 RowDivider()
                 glanceRow("Wi-Fi scan", wifi.onWifi ? "\(wifi.devices.count) devices · \(wifi.devices.filter { $0.flagged }.count) flagged" : "Not on Wi-Fi")
+                RowDivider()
+                glanceRow("Nearby Wi-Fi sensor", nearbyWifi.rows.isEmpty ? nearbyWifi.status : "\(nearbyWifi.rows.count) networks · \(nearbyWifi.flaggedCount) flagged")
                 RowDivider()
                 glanceRow("History store", "\(store.stats.observations) observations · \(store.stats.profiles) profiles · \(store.stats.matches) matched groups")
             }
@@ -537,6 +542,9 @@ struct DriveReportView: View {
                 RowDivider()
                 VStack(alignment: .leading, spacing: 8) {
                     Button {
+                        let c = deleteCandidates
+                        deleteCount = c.count
+                        deleteBytes = c.bytes
                         confirmDelete = true
                     } label: {
                         Label("Delete old scans", systemImage: "trash.fill")
@@ -555,12 +563,17 @@ struct DriveReportView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PressButtonStyle())
-                    .disabled(retention == 0)
+                    .disabled(retention == 0 || deleteCandidates.count == 0)
                     .accessibilityLabel("Delete scan files older than the chosen days")
                     if retention == 0 {
                         Text("Keep all: nothing is deleted.")
                             .font(.footnote)
                             .foregroundColor(Theme.textTertiary)
+                    } else if deleteCandidates.count == 0 {
+                        Text("No scan files are older than \(retention) days. Files appear here as they age.")
+                            .font(.footnote)
+                            .foregroundColor(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if !deleteMessage.isEmpty {
                         Text(deleteMessage)
                             .font(.footnote)
@@ -616,15 +629,45 @@ struct DriveReportView: View {
         extras.scanLines = todayScans.map { s in
             "\(s.titleText)  \(s.stateText)  \(SummaryEngine.plural(s.adverts, "advert"))  \(SummaryEngine.plural(s.devices.count, "device"))"
         }
+        extras.nearbyWifiLines = nearbyWifi.rows.prefix(40).map { r in
+            var line = "\(r.flagged ? r.type + " " : "")\(r.ap.displayName)  \(r.ap.rssi) dBm"
+            if r.ap.channel > 0 { line += "  \(r.ap.band) ch \(r.ap.channel)" }
+            if !r.ap.bssid.isEmpty { line += "  \(r.ap.bssid)" }
+            if r.flagged && !r.vendor.isEmpty { line += "  \(r.vendor)" }
+            return line
+        }
 
+        let dayStart = Calendar.current.startOfDay(for: now)
         building = true
-        ReportCenter.make(kind: kind, extras: extras, store: store, now: now) { doc in
-            self.building = false
-            self.reportLines = doc.text().split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            self.reportURL = ReportCenter.write(doc, format: format, now: now)
+        // Route timeline and report share one store read, so the report waits
+        // for the timeline before it is built.
+        store.timelineLines(from: dayStart, to: now) { lines in
+            var ready = extras
+            ready.routeLines = lines
+            ReportCenter.make(kind: kind, extras: ready, store: self.store, now: now) { doc in
+                self.building = false
+                self.reportLines = doc.text().split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                self.reportURL = ReportCenter.write(doc, format: format, now: now)
+            }
         }
         areaFileExists = FileManager.default.fileExists(atPath: area.fileURL.path)
         refreshStorage()
+    }
+
+    // Scan files that the chosen retention would delete now: the same rule as
+    // DriveReport.deleteScans, counted first for the confirmation question.
+    private var deleteCandidates: (count: Int, bytes: Int) {
+        guard retention > 0 else { return (0, 0) }
+        let cutoff = Date().addingTimeInterval(-Double(retention) * 86400)
+        var count = 0
+        var bytes = 0
+        for url in DriveReport.scanFiles() {
+            if !scanLog.activePath.isEmpty && url.path == scanLog.activePath { continue }
+            guard let date = DriveReport.scanDate(url), date < cutoff else { continue }
+            count += 1
+            bytes += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        }
+        return (count, bytes)
     }
 
     private func refreshStorage() {
@@ -640,6 +683,7 @@ struct DriveReportView: View {
         deleteMessage = removed == 0
             ? "No scan files were older than \(retention) days."
             : "Deleted \(removed) scan \(removed == 1 ? "file" : "files")."
+        AuditLog.write("Scan files deleted: \(removed) older than \(retention) days")
         rebuild()
     }
 }

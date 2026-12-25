@@ -111,6 +111,8 @@ final class WifiLanScanner: ObservableObject {
     @Published private(set) var statusText = "Wi-Fi scan has not run yet"
     @Published private(set) var progressText = ""
     @Published private(set) var lastScan: Date?
+    // Completed sweeps on a joined network since launch (v20 coverage line).
+    @Published private(set) var sweepsCompleted = 0
 
     // Called on the main thread after every sweep with the current list, so the
     // app can write the Wi-Fi rows into the active scan session file.
@@ -341,6 +343,7 @@ final class WifiLanScanner: ObservableObject {
             self.networkText = network
             self.statusText = status
             self.lastScan = Date()
+            if onWifi { self.sweepsCompleted += 1 }
             self.onDevices?(list)
         }
     }

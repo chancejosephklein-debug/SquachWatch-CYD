@@ -105,6 +105,7 @@ struct TesterTab: View {
     @ObservedObject private var ble: BleManager
     @ObservedObject private var location: LocationManager
     @ObservedObject private var monitor: FieldMonitor
+    @ObservedObject private var feedback: AlertFeedbackStore
     @ObservedObject private var siren: SirenDetector
     let onTriggered: () -> Void
     let onClose: (() -> Void)?
@@ -125,6 +126,7 @@ struct TesterTab: View {
         _location = ObservedObject(wrappedValue: model.location)
         _monitor = ObservedObject(wrappedValue: model.monitor)
         _siren = ObservedObject(wrappedValue: model.siren)
+        _feedback = ObservedObject(wrappedValue: model.feedback)
         self.onTriggered = onTriggered
         self.onClose = onClose
         var order: [String] = []
@@ -358,6 +360,7 @@ struct TesterTab: View {
                                     .foregroundColor(Theme.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
+                            feedbackMenu(for: item.element)
                         }
                         Spacer(minLength: 6)
                         if !item.element.acknowledged {
@@ -385,8 +388,41 @@ struct TesterTab: View {
                 .padding(.horizontal, Metrics.rowPadding)
                 .padding(.vertical, 4)
             }
-            NoteText("Alerts from detections, sirens, known spots, the tracked-device alarm and low storage. The newest 40 are kept on this iPhone.")
+            NoteText("Alerts from detections, sirens, known spots, the tracked-device alarm and low storage. The newest 40 are kept on this iPhone. Label a row Real, Not real or Unsure; your counts show in Settings > Your alert labels.")
         }
+    }
+
+    // v20: your own label on an alert (Real, Not real, Unsure). The counts on
+    // Settings are your labels only, not a model score.
+    private func feedbackMenu(for record: AlertRecord) -> some View {
+        let current = feedback.label(for: record.id)
+        let tint: Color = current == nil ? Theme.amber : (current == .real ? Theme.mint : (current == .notReal ? Theme.coral : Theme.textSecondary))
+        return Menu {
+            ForEach(FeedbackLabel.allCases, id: \.self) { option in
+                Button(option.title) {
+                    feedback.set(option, for: record.id, kind: record.category)
+                }
+            }
+            if current != nil {
+                Button("Clear label") {
+                    feedback.set(nil, for: record.id, kind: record.category)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: current == nil ? "hand.thumbsup" : "hand.thumbsup.fill")
+                    .font(.caption2.weight(.bold))
+                Text(current == nil ? "Label this alert" : "Your label: \(current?.title ?? "")")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundColor(tint)
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(Color.white.opacity(0.06), in: Capsule())
+            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+        }
+        .accessibilityLabel(current == nil ? "Label this alert Real, Not real or Unsure" : "Your label: \(current?.title ?? ""). Change it")
+        .padding(.top, 3)
     }
 
     // MARK: Demo trigger

@@ -49,9 +49,16 @@ targets:
       - path: App/AdPayload.swift
       - path: App/ObservationStore.swift
       - path: App/ReportCenter.swift
+      - path: App/NearbyWifi.swift
+      - path: App/FieldKitStores.swift
+      - path: App/SettingsHub.swift
+      - path: App/DriveMode.swift
+      - path: App/HistoryViews.swift
+      - path: App/FieldMap.swift
       - path: App/Core/ObservationCore.swift
       - path: App/Core/DetectionCore.swift
       - path: App/Core/SirenAnalyzer.swift
+      - path: App/Core/FieldKitCore.swift
       - path: App/Core/AnalysisCore.swift
       - path: App/Core/ReportCore.swift
       - path: App/Core/SignatureCatalog.swift

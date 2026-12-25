@@ -12,6 +12,7 @@ struct WatchTab: View {
     @ObservedObject private var monitor: FieldMonitor
     @ObservedObject private var wifi: WifiLanScanner
     @ObservedObject private var store: ObservationStore
+    @ObservedObject private var coverage: CoverageTracker
     private let screen: CGSize
     private let active: Bool
     private let onFullScreen: () -> Void
@@ -34,6 +35,7 @@ struct WatchTab: View {
         _monitor = ObservedObject(wrappedValue: model.monitor)
         _wifi = ObservedObject(wrappedValue: model.wifiLan)
         _store = ObservedObject(wrappedValue: model.store)
+        _coverage = ObservedObject(wrappedValue: model.coverage)
         self.screen = screen
         self.active = active
         self.onFullScreen = onFullScreen
@@ -90,6 +92,7 @@ struct WatchTab: View {
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 8)
+            SettingsGearButton()
             StatusChip(text: displayState, color: stateColor)
                 .accessibilityLabel("Firmware screen: \(displayState)")
         }
@@ -166,12 +169,29 @@ struct WatchTab: View {
                     powerRow
                     RowDivider()
                     signingRow
+                    RowDivider()
+                    coverageRow
                 }
             }
             NoteText(expanded
                 ? "Live iPhone state. Bluetooth, Wi-Fi, location and listening pause when Squatcher is in the background."
                 : "Bluetooth, adverts and location at a glance. Tap Expand for Wi-Fi, alerts, power and signing.")
         }
+    }
+
+    // v20: what Squatcher actually ran this session, with the gaps named.
+    private var coverageRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            PanelLabel("Coverage this session")
+            ForEach(Array(CoverageReport.lines(coverage.snapshot).enumerated()), id: \.offset) { item in
+                Text(item.element)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, Metrics.rowPadding)
+        .padding(.vertical, 10)
     }
 
     // One line under the readouts: how the Bluetooth table is filling.

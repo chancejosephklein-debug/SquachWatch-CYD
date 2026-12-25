@@ -24,6 +24,7 @@ jobs:
             sim/ios/App/Core/ObservationCore.swift \
             sim/ios/App/Core/DetectionCore.swift \
             sim/ios/App/Core/SirenAnalyzer.swift \
+            sim/ios/App/Core/FieldKitCore.swift \
             sim/ios/App/Core/AnalysisCore.swift \
             sim/ios/App/Core/ReportCore.swift \
             sim/ios/App/Core/SignatureCatalog.swift \

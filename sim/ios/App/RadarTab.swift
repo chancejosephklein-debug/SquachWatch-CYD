@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import UIKit
+import AVFoundation
 
 // The flagged device whose card is open, keyed by its private ID so the card
 // keeps reading live updates from BleManager while it is open.
@@ -21,6 +22,8 @@ struct RadarTab: View {
     @ObservedObject private var sirenLog: SirenLogStore
     @ObservedObject private var monitor: FieldMonitor
     @ObservedObject private var store: ObservationStore
+    @ObservedObject private var known: KnownDevicesStore
+    @ObservedObject private var meta: DeviceMetaStore
     private let onOpenTester: () -> Void
 
     @AppStorage(FieldKeys.speech) private var speechOn = true
@@ -32,6 +35,8 @@ struct RadarTab: View {
     @AppStorage(FieldKeys.trackLost) private var trackLost = true
     @AppStorage(FieldKeys.sirenSensitivity) private var sensitivityRaw = "normal"
     @State private var selectedDevice: RadarDevicePick? = nil
+    @State private var clipPlayer: AVAudioPlayer?
+    @State private var playingClip = ""
 
     init(model: AppModel, onOpenTester: @escaping () -> Void) {
         _ble = ObservedObject(wrappedValue: model.ble)
@@ -41,25 +46,32 @@ struct RadarTab: View {
         _sirenLog = ObservedObject(wrappedValue: model.sirenLog)
         _monitor = ObservedObject(wrappedValue: model.monitor)
         _store = ObservedObject(wrappedValue: model.store)
+        _known = ObservedObject(wrappedValue: model.known)
+        _meta = ObservedObject(wrappedValue: model.meta)
         self.onOpenTester = onOpenTester
     }
 
     private var sensitivity: SirenSensitivity { SirenSensitivity.from(sensitivityRaw) }
 
+    // Known devices are left out of the flagged scope and its count.
     private var flaggedNearby: [BleDevice] {
-        ble.devices.filter { $0.match != nil }
+        ble.devices.filter { $0.match != nil && !known.isKnown($0) }
     }
 
     var body: some View {
         PageScroll {
             PageHeader(title: "Radar", subtitle: "Siren listening and nearby flagged signals.") {
-                SmallButton(title: "Tester", systemImage: "bolt.fill", tint: Theme.amber) {
-                    onOpenTester()
+                HStack(spacing: 8) {
+                    SmallButton(title: "Tester", systemImage: "bolt.fill", tint: Theme.amber) {
+                        onOpenTester()
+                    }
+                    .accessibilityLabel("Open the Tester to fake a detection")
+                    SettingsGearButton()
                 }
-                .accessibilityLabel("Open the Tester to fake a detection")
             }
             sirenSection
             sirenEventsSection
+            drivePanel
             blipSection
             controlsSection
             checkSection
@@ -69,7 +81,12 @@ struct RadarTab: View {
             sirenLog.refreshToday()
             siren.reloadSensitivity()
         }
-        .onDisappear { siren.stop() }
+        .onDisappear {
+            siren.stop()
+            clipPlayer?.stop()
+            clipPlayer = nil
+            playingClip = ""
+        }
         .sheet(item: $selectedDevice) { pick in
             deviceDetail(for: pick)
                 .presentationDragIndicator(.visible)
@@ -170,6 +187,24 @@ struct RadarTab: View {
                 .font(.caption.monospacedDigit())
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if siren.listening {
+                HStack(spacing: 8) {
+                    SmallButton(
+                        title: siren.calibrating ? "Calibrating..." : "Calibrate room",
+                        systemImage: "waveform.badge.mic",
+                        tint: Theme.sky
+                    ) {
+                        siren.calibrate()
+                    }
+                    .disabled(siren.calibrating)
+                    .accessibilityLabel("Calibrate the room noise floor for the siren listener")
+                    Spacer(minLength: 4)
+                }
+            }
+            Text(siren.calibrationText)
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.vertical, 10)
@@ -215,6 +250,20 @@ struct RadarTab: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 6)
+                        if SirenClip.exists(for: item.element.start) {
+                            Button {
+                                playClip(item.element.start)
+                            } label: {
+                                Image(systemName: playingClip == SirenClip.fileName(for: item.element.start) ? "stop.fill" : "play.fill")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(Theme.sky)
+                                    .frame(width: 32, height: 32)
+                                    .background(Theme.sky.opacity(0.12), in: Circle())
+                                    .overlay(Circle().stroke(Theme.sky.opacity(0.28), lineWidth: 1))
+                            }
+                            .buttonStyle(PressButtonStyle(scale: 0.94))
+                            .accessibilityLabel("Play or stop the saved siren clip")
+                        }
                         Text("CLASSIFIED TONE")
                             .font(.system(size: 9, weight: .heavy))
                             .tracking(0.3)
@@ -229,6 +278,58 @@ struct RadarTab: View {
                     .padding(.vertical, 9)
                 }
             }
+        }
+    }
+
+    // Plays the 8-second WAV clip saved with a siren event. Nothing is played
+    // when the event has no clip (a short tone or a write failure).
+    private func playClip(_ start: Date) {
+        let name = SirenClip.fileName(for: start)
+        if let player = clipPlayer, player.isPlaying, playingClip == name {
+            player.stop()
+            clipPlayer = nil
+            playingClip = ""
+            return
+        }
+        clipPlayer?.stop()
+        do {
+            let player = try AVAudioPlayer(contentsOf: SirenClip.url(for: start))
+            clipPlayer = player
+            playingClip = name
+            player.play()
+        } catch {
+            clipPlayer = nil
+            playingClip = ""
+        }
+    }
+
+    // MARK: Drive mode
+
+    // v20 Drive mode panel: one tap turns the phone into a car display.
+    private var drivePanel: some View {
+        InstrumentSection(
+            icon: "car.fill",
+            tint: Theme.mint,
+            title: "Drive mode",
+            note: "One big screen for the car. Drive mode turns on Spoken alerts, Surveillance types only, Dim screen and the battery guard, and restores your earlier choices when you end it."
+        ) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hands-free instrument panel")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Text("Flagged count, strongest nearby, siren listener, pause scan and End drive. iPhone still stops capture when Squatcher is not in front.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                SmallButton(title: "Start drive", systemImage: "location.north.line.fill", tint: Theme.mint) {
+                    NotificationCenter.default.post(name: .squatcherStartDrive, object: nil)
+                }
+                .accessibilityLabel("Start drive mode")
+            }
+            .padding(Metrics.rowPadding)
         }
     }
 
@@ -309,6 +410,8 @@ struct RadarTab: View {
                 device: device,
                 tracked: ble.trackedId == device.id,
                 store: store,
+                known: known,
+                meta: meta,
                 onTrack: { ble.toggleTrack(device.id, name: device.name) },
                 onClose: { selectedDevice = nil }
             )

@@ -11,6 +11,7 @@ enum ReportKind: String, CaseIterable, Identifiable {
     case siren
     case area
     case weekly
+    case route
 
     var id: String { rawValue }
 
@@ -22,6 +23,7 @@ enum ReportKind: String, CaseIterable, Identifiable {
         case .siren: return "Siren"
         case .area: return "Area"
         case .weekly: return "Weekly"
+        case .route: return "Route"
         }
     }
 
@@ -33,6 +35,7 @@ enum ReportKind: String, CaseIterable, Identifiable {
         case .siren: return "light.beacon.max.fill"
         case .area: return "mappin.and.ellipse"
         case .weekly: return "calendar"
+        case .route: return "map"
         }
     }
 
@@ -44,6 +47,7 @@ enum ReportKind: String, CaseIterable, Identifiable {
         case .siren: return "SIREN REPORT"
         case .area: return "AREA REPORT"
         case .weekly: return "WEEKLY FIELD REPORT"
+        case .route: return "ROUTE REPORT"
         }
     }
 }

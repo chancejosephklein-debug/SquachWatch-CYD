@@ -13,12 +13,22 @@ import UIKit
 // The stores live in AppModel above the tabs, so they keep running while the
 // user moves between tabs. Each tab is its own view and watches only the
 // stores it shows, so a busy scanner redraws its own tab, not all five.
-enum AppTab: Hashable {
+enum AppTab: String, Hashable {
     case watch
     case log
     case radar
     case look
     case signals
+
+    var title: String {
+        switch self {
+        case .watch: return "Watch"
+        case .log: return "Log"
+        case .radar: return "Radar"
+        case .look: return "Look"
+        case .signals: return "Signals"
+        }
+    }
 }
 
 struct ContentView: View {
@@ -28,8 +38,13 @@ struct ContentView: View {
     @State private var selectedTab: AppTab = .watch
     @State private var isFullScreen = false
     @State private var showTester = false
+    @State private var showSettings = false
+    @State private var showDrive = false
+    @State private var showOnboarding = false
     @AppStorage(FieldKeys.dim) private var dimScreen = false
-
+    @AppStorage(FieldKitKeys.onboarded) private var onboarded = false
+    @AppStorage(FieldKitKeys.startTab) private var startTabRaw = ""
+    @AppStorage(FieldKitKeys.lastTab) private var lastTabRaw = ""
     var body: some View {
         GeometryReader { safe in
             ZStack {
@@ -71,12 +86,30 @@ struct ContentView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showSettings) {
+                SettingsHubView(model: model) {
+                    showSettings = false
+                }
+                .presentationDragIndicator(.visible)
+            }
+            .fullScreenCover(isPresented: $showDrive) {
+                DriveModeView(model: model) {
+                    showDrive = false
+                }
+            }
+            .fullScreenCover(isPresented: $showOnboarding) {
+                OnboardingView {
+                    finishOnboarding()
+                }
+            }
         }
         .statusBarHidden(isFullScreen)
         .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             ScreenDim.apply(dimScreen)
+            restoreTab()
+            if !onboarded { showOnboarding = true }
             let active = scenePhase == .active
             model.start(active: active, background: scenePhase == .background)
             // CoreBluetooth can power on a moment after the first layout; look
@@ -99,6 +132,17 @@ struct ContentView: View {
         }
         .onChange(of: dimScreen) { on in
             ScreenDim.apply(on)
+        }
+        .onChange(of: selectedTab) { tab in
+            lastTabRaw = tab.rawValue
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .squatcherOpenSettings)) { _ in
+            if isFullScreen { isFullScreen = false }
+            showSettings = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .squatcherStartDrive)) { _ in
+            showSettings = false
+            showDrive = true
         }
         // The Wi-Fi scan runs with the Bluetooth scan: a sweep when it starts,
         // then a quick re-check of known hosts every 25 seconds and a full
@@ -149,6 +193,18 @@ struct ContentView: View {
     private func setFullScreen(_ on: Bool) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         isFullScreen = on
+    }
+
+    // v20: open on the chosen start tab, or on the tab that was last used.
+    private func restoreTab() {
+        let raw = startTabRaw.isEmpty ? lastTabRaw : startTabRaw
+        selectedTab = AppTab(rawValue: raw) ?? .watch
+    }
+
+    private func finishOnboarding() {
+        onboarded = true
+        showOnboarding = false
+        AuditLog.write("Intro finished")
     }
 }
 

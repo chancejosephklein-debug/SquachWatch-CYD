@@ -137,6 +137,10 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var matchType = ""
     private var matchAt = Date.distantPast
     private var demoPending = false
+    // v20: known devices, the repeat window and quiet hours.
+    private var lastMatchKnown = false
+    private var lastDetectionByType: [String: Date] = [:]
+    private var lastSirenAlertAt = Date.distantPast
 
     override init() {
         super.init()
@@ -174,12 +178,17 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             history[i].acknowledged = true
             changed = true
         }
-        if changed { saveHistory() }
+        if changed {
+            saveHistory()
+            AuditLog.write("Alert history: all rows acknowledged (\(history.count) rows)")
+        }
     }
 
     func clearHistory() {
+        let count = history.count
         history.removeAll()
         saveHistory()
+        AuditLog.write("Alert history cleared (\(count) rows)")
     }
 
     private func saveHistory() {
@@ -218,9 +227,11 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     // Called by BleManager when a device matches the firmware tables (at most
     // once per device every 2.5 s), so the next alert screen can be spoken.
-    func noteMatch(type: String, name: String, title: String, rssi: Int) {
+    func noteMatch(type: String, name: String, title: String, rssi: Int, known: Bool = false) {
         matchType = type
         matchAt = Date()
+        lastMatchKnown = known
+        AlertGate.noteMatch(known: known)
         let label = name.isEmpty ? (title.isEmpty ? type : title) : name
         matchText = "\(label). Signal \(rssi) dBm."
     }
@@ -236,31 +247,55 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         } else {
             message = "Alert. Look at the Squatcher screen."
         }
+        let isDemo = demoPending
+        demoPending = false
+        // A device the user marked as known raises no detection alert.
+        if fresh, lastMatchKnown, !isDemo { return }
         // With the filter on, only a fresh surveillance match is called out.
         var allowed = true
         if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false) {
             allowed = fresh && AreaSighting.surveillanceTypes.contains(matchType)
         }
-        let isDemo = demoPending
-        demoPending = false
+        // Repeat window: at most one alert per type per window; a demo alert
+        // always fires.
+        let policy = AlertGate.policy()
+        let now = Date()
+        let key = matchType.isEmpty ? "alert" : matchType
+        if allowed, !isDemo, policy.repeatMinutes > 0 {
+            if AlertGate.allowsRepeat(last: lastDetectionByType[key], now: now) {
+                lastDetectionByType[key] = now
+            } else {
+                allowed = false
+            }
+        }
+        // Quiet hours: the alert still goes into history, but nothing is
+        // spoken and no banner shows (the engine haptic is muted too).
+        let quiet = policy.isQuiet(now: now)
         if allowed {
+            let base = isDemo ? "Diagnostics demo trigger (not a field event)" : "Firmware screen \(state)"
             log(
                 category: isDemo ? "test" : "detection",
                 priority: 2,
                 message: message,
-                detail: isDemo ? "Diagnostics demo trigger (not a field event)" : "Firmware screen \(state)",
+                detail: base + (quiet && !isDemo ? " · quiet hours" : ""),
                 demo: isDemo
             )
         }
-        guard allowed, AlertCenter.bool(FieldKeys.speech, default: true) else { return }
+        guard allowed, (!quiet || isDemo), AlertCenter.bool(FieldKeys.speech, default: true) else { return }
         speak(message)
     }
 
     // SirenDetector found a siren tone.
     func sirenDetected(pattern: String, level: Double) {
         guard AlertCenter.bool(FieldKeys.sirenCallout, default: true) else { return }
+        let now = Date()
+        let policy = AlertGate.policy()
+        guard AlertGate.allowsRepeat(last: lastSirenAlertAt, now: now) else { return }
+        lastSirenAlertAt = now
         let loud = level > -16 ? "Close" : (level > -28 ? "Near" : "Far")
-        log(category: "siren", priority: 2, message: "Siren detected · \(pattern)", detail: "Level \(Int(level.rounded())) dBFS · \(loud) (loudness only)")
+        let quiet = policy.isQuiet(now: now)
+        log(category: "siren", priority: 2, message: "Siren detected · \(pattern)", detail: "Level \(Int(level.rounded())) dBFS · \(loud) (loudness only)" + (quiet ? " · quiet hours" : ""))
+        if quiet { return }
         impact.impactOccurred()
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Siren detected. \(pattern). \(loud).")
@@ -281,7 +316,9 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             ? "\(Int(distance.rounded())) meters"
             : String(format: "%.1f km", distance / 1000)
         guard AlertCenter.bool(FieldKeys.knownSpot, default: true) else { return }
-        log(category: "area", priority: 1, message: "Known \(type) · \(meters)", detail: name.isEmpty ? "Saved area sighting" : "Saved sighting \(name)")
+        let quiet = AlertGate.isQuiet()
+        log(category: "area", priority: 1, message: "Known \(type) · \(meters)", detail: (name.isEmpty ? "Saved area sighting" : "Saved sighting \(name)") + (quiet ? " · quiet hours" : ""))
+        if quiet { return }
         notify.notificationOccurred(.warning)
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Known \(type) ahead, \(meters).")
@@ -301,7 +338,9 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     func trackedLost(name: String) {
         guard AlertCenter.bool(FieldKeys.trackLost, default: true) else { return }
         let label = name.isEmpty ? "Tracked device" : name
-        log(category: "tracker", priority: 1, message: "\(label) is out of range", detail: "Not heard for 50 seconds")
+        let quiet = AlertGate.isQuiet()
+        log(category: "tracker", priority: 1, message: "\(label) is out of range", detail: "Not heard for 50 seconds" + (quiet ? " · quiet hours" : ""))
+        if quiet { return }
         notify.notificationOccurred(.warning)
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Tracked device lost. \(label).")
@@ -321,6 +360,7 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     // can be deleted.
     func storageLow(freeText: String) {
         log(category: "storage", priority: 2, message: "Storage low · \(freeText) free", detail: "Free space is below 600 MB. Delete old scan files in Log > Report.")
+        if AlertGate.isQuiet() { return }
         presentBanner(text: "Storage low · \(freeText)", symbol: "externaldrive.badge.exclamationmark", tint: Theme.coral, target: .log, hideOn: nil, seconds: 9)
         if AlertCenter.bool(FieldKeys.speech, default: true) {
             speak("Storage is low. Delete old scan files in Log Report.")

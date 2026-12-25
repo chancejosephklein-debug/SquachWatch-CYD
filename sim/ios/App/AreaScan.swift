@@ -268,6 +268,10 @@ struct AreaScanSection: View {
     @ObservedObject var area: AreaSightingsStore
     @ObservedObject var location: LocationManager
     let scanning: Bool
+    // v20: optional named places and two tools that open from the area card.
+    var places: PlacesStore? = nil
+    var onMap: (() -> Void)? = nil
+    var onTrackerCheck: (() -> Void)? = nil
     @AppStorage("areaRadiusMeters") private var radiusRaw: Int = 1000
     @AppStorage("areaScopeAll") private var scopeAll = false
     @State private var picked: AreaPick?
@@ -342,6 +346,26 @@ struct AreaScanSection: View {
                 controls
                 RowDivider()
                 statusRow(all: all)
+                if onMap != nil || onTrackerCheck != nil {
+                    RowDivider()
+                    HStack(spacing: 10) {
+                        if let onMap = onMap {
+                            SmallButton(title: "Map", systemImage: "map", tint: Theme.sky) {
+                                onMap()
+                            }
+                            .accessibilityLabel("Open the map of area sightings and siren events")
+                        }
+                        if let onTrackerCheck = onTrackerCheck {
+                            SmallButton(title: "Tracker check", systemImage: "figure.walk", tint: Theme.mint) {
+                                onTrackerCheck()
+                            }
+                            .accessibilityLabel("Open the tracker check")
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, Metrics.rowPadding)
+                    .padding(.vertical, 4)
+                }
                 if !shown.isEmpty {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { item in
                         RowDivider()
@@ -538,6 +562,9 @@ struct AreaScanSection: View {
             } else {
                 parts.append("\(AreaGeo.distanceText(d)) \(AreaGeo.compass(lat1: here.lat, lon1: here.lon, lat2: s.lat, lon2: s.lon))")
             }
+        }
+        if let near = places?.nearest(lat: s.lat, lon: s.lon) {
+            parts.append("near \(near.name) (\(AreaGeo.distanceText(near.meters)))")
         }
         parts.append("last heard \(AreaGeo.ageText(s.lastSeen))")
         return parts.joined(separator: " · ")

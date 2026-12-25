@@ -18,6 +18,13 @@ final class AppModel: ObservableObject {
     let monitor: FieldMonitor
     // v19: local SQLite history of observations and profiles.
     let store: ObservationStore
+    // v20 Field Kit stores and helpers.
+    let known: KnownDevicesStore
+    let meta: DeviceMetaStore
+    let feedback: AlertFeedbackStore
+    let places: PlacesStore
+    let nearbyWifi: NearbyWifiSensor
+    let coverage: CoverageTracker
 
     private var cancellables = Set<AnyCancellable>()
     private var captureTimer: Timer?
@@ -39,7 +46,12 @@ final class AppModel: ObservableObject {
         // The area list: every flagged Bluetooth device heard with a position
         // fix is saved, so the Signals tab can show them inside a radius.
         let area = AreaSightingsStore()
-        ble.onFlagged = { [weak area] device, fix in
+        // Known devices stay in the scan log and the nearby list, but they
+        // are not added to the area list, raise no alert and are not counted
+        // as flagged on Radar and Signals.
+        let known = KnownDevicesStore()
+        ble.onFlagged = { [weak area, weak known] device, fix in
+            if let known = known, known.isKnown(device) { return }
             area?.record(device: device, fix: fix)
         }
         // The Wi-Fi scan: every sweep writes its rows into the active scan
@@ -61,7 +73,13 @@ final class AppModel: ObservableObject {
         // data, not as a field alert.
         engine.onDemoTrigger = { [weak alert] in alert?.noteDemo() }
         ble.onMatch = { match, device in
-            alert.noteMatch(type: match.type, name: device.name, title: match.title, rssi: device.rssi)
+            alert.noteMatch(
+                type: match.type,
+                name: device.name,
+                title: match.title,
+                rssi: device.rssi,
+                known: known.isKnown(device)
+            )
         }
         engine.onScreenChange = { state in
             alert.engineScreen(state)
@@ -89,9 +107,17 @@ final class AppModel: ObservableObject {
         self.sirenLog = sirenLog
         self.monitor = FieldMonitor(ble: ble, location: location, area: area, wifi: wifiLan, alert: alert)
         self.store = store
+        self.known = known
+        self.meta = DeviceMetaStore()
+        self.feedback = AlertFeedbackStore()
+        self.places = PlacesStore()
+        self.nearbyWifi = NearbyWifiSensor()
+        self.coverage = CoverageTracker(ble: ble, wifi: wifiLan, siren: siren)
         // Reads the install date the re-sign countdown uses.
         _ = InstallInfo.daysLeft()
         startCapture()
+        coverage.start()
+        ResignReminder.refresh()
     }
 
     deinit {
@@ -127,6 +153,7 @@ final class AppModel: ObservableObject {
         if background { siren.stop() }
         monitor.start()
         syncWifiScan(appActive: !background)
+        nearbyWifi.setActive(active && !background)
     }
 
     // Only the background stops the radios; the short inactive state (Control
@@ -149,6 +176,7 @@ final class AppModel: ObservableObject {
         // state (Control Center, a system alert) keeps them going, like the
         // Bluetooth scan.
         syncWifiScan(appActive: phase != .background)
+        nearbyWifi.setActive(phase != .background)
     }
 
     func stop() {
@@ -156,6 +184,7 @@ final class AppModel: ObservableObject {
         location.stop()
         siren.stop()
         monitor.stop()
+        nearbyWifi.setActive(false)
         store.flushNow()
     }
 

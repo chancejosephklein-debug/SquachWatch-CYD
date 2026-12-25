@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // v19 reporting center: builds every report kind from the history store and
 // the live field stores, writes text or JSON files into
@@ -6,11 +7,23 @@ import Foundation
 // Numbers come only from stored records; no line is invented.
 
 enum ReportFormat: String, CaseIterable, Identifiable {
-    case text, json
+    case text, json, pdf
 
     var id: String { rawValue }
-    var title: String { self == .text ? "Text" : "JSON" }
-    var ext: String { self == .text ? "txt" : "json" }
+    var title: String {
+        switch self {
+        case .text: return "Text"
+        case .json: return "JSON"
+        case .pdf: return "PDF"
+        }
+    }
+    var ext: String {
+        switch self {
+        case .text: return "txt"
+        case .json: return "json"
+        case .pdf: return "pdf"
+        }
+    }
 }
 
 // Live readings from the current session, gathered by the Report view before
@@ -30,19 +43,23 @@ struct ReportExtras {
     var wifiFlagged: Int = 0
     var scanLines: [String] = []
     var scanSessionsToday: Int = 0
+    // v20
+    var nearbyWifiLines: [String] = []
+    var routeLines: [String] = []
 }
 
 enum ReportCenter {
     static func window(for kind: ReportKind) -> PeriodWindow {
         switch kind {
         case .weekly: return .last7Days
-        case .daily, .bluetooth, .wifi, .siren, .area: return .today
+        case .daily, .bluetooth, .wifi, .siren, .area, .route: return .today
         }
     }
 
     static func previousDate(for kind: ReportKind, now: Date) -> Date? {
         switch kind {
         case .weekly: return now.addingTimeInterval(-7 * 86400)
+        case .route: return nil
         case .daily, .bluetooth, .wifi, .siren, .area: return now.addingTimeInterval(-86400)
         }
     }
@@ -94,6 +111,7 @@ enum ReportCenter {
             case .wifi:
                 sections.append(ReportDocument.Section(title: "Joined network", lines: wifiSummary(extras)))
                 sections.append(ReportDocument.Section(title: "Hosts in the current sweep", lines: extras.wifiLines.isEmpty ? ["No hosts stored in the current sweep."] : extras.wifiLines))
+                sections.append(ReportDocument.Section(title: "Nearby Wi-Fi (laptop sensor)", lines: nearbyWifiSummary(extras)))
                 sections.append(ReportDocument.Section(title: "History store", lines: summary))
             case .siren:
                 sections.append(ReportDocument.Section(title: "Siren history", lines: summary))
@@ -101,6 +119,9 @@ enum ReportCenter {
             case .area:
                 sections.append(ReportDocument.Section(title: "Area list", lines: ["Saved flagged sightings: \(extras.areaTotal) · updated today: \(extras.areaToday)"] + summary))
                 sections.append(ReportDocument.Section(title: "Saved sightings", lines: extras.areaLines.isEmpty ? ["No saved area sightings yet."] : extras.areaLines))
+            case .route:
+                sections.append(ReportDocument.Section(title: "Route timeline (today)", lines: extras.routeLines.isEmpty ? ["No matched Bluetooth, siren or flagged Wi-Fi events stored for today yet."] : extras.routeLines))
+                sections.append(ReportDocument.Section(title: "Area list totals", lines: ["Saved flagged sightings: \(extras.areaTotal) · updated today: \(extras.areaToday)"]))
             }
             let doc = ReportDocument(
                 kind: kind,
@@ -143,6 +164,66 @@ enum ReportCenter {
         return lines
     }
 
+    static func nearbyWifiSummary(_ extras: ReportExtras) -> [String] {
+        if extras.nearbyWifiLines.isEmpty {
+            return ["No laptop sensor reading in this report. Run sim/ios/tools/wifi_sensor.py on a laptop on the same Wi-Fi and set its URL in Settings."]
+        }
+        return extras.nearbyWifiLines + ["A laptop on the same Wi-Fi scans with its own adapter; iPhone apps cannot list nearby networks (Apple TN3111). Names are matched with the firmware Wi-Fi rules and can be set by the network owner."]
+    }
+
+    // v20 PDF: a plain text-styled PDF rendered on the phone with
+    // UIGraphicsPDFRenderer. Body text is 8.5-point monospaced on US Letter
+    // pages; nothing is uploaded.
+    static func pdfData(_ doc: ReportDocument) -> Data? {
+        let page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let margin: CGFloat = 40
+        let textWidth = page.width - margin * 2
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .bold),
+            .foregroundColor: UIColor.black,
+        ]
+        let bodyAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 8.5, weight: .regular),
+            .foregroundColor: UIColor.black,
+        ]
+        let renderer = UIGraphicsPDFRenderer(bounds: page)
+        return renderer.pdfData { ctx in
+            var y: CGFloat = margin
+            func newPage() {
+                ctx.beginPage()
+                y = margin
+            }
+            func draw(_ text: String, attrs: [NSAttributedString.Key: Any], gap: CGFloat) {
+                let ns = text as NSString
+                let rect = ns.boundingRect(
+                    with: CGSize(width: textWidth, height: 4000),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: attrs,
+                    context: nil
+                )
+                let height = ceil(rect.height)
+                if y + height > page.height - margin { newPage() }
+                ns.draw(
+                    with: CGRect(x: margin, y: y, width: textWidth, height: height + 2),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: attrs,
+                    context: nil
+                )
+                y += height + gap
+            }
+            newPage()
+            draw(doc.kind.heading, attrs: titleAttrs, gap: 8)
+            draw("Squatcher \(doc.appVersion) · firmware \(doc.firmwareVersion) · \(DetectionLogStore.zonedTime(doc.generatedAt))", attrs: bodyAttrs, gap: 14)
+            for section in doc.sections {
+                draw(section.title.uppercased(), attrs: titleAttrs, gap: 4)
+                for line in section.lines { draw(line, attrs: bodyAttrs, gap: 1) }
+                y += 10
+            }
+            draw("LIMITS", attrs: titleAttrs, gap: 4)
+            for line in doc.limitations { draw("· " + line, attrs: bodyAttrs, gap: 2) }
+        }
+    }
+
     // Writes the report into Documents/SquachWatch-Logs/Reports and returns
     // the file URL for ShareLink.
     static func write(_ doc: ReportDocument, format: ReportFormat, now: Date = Date()) -> URL? {
@@ -156,6 +237,8 @@ enum ReportCenter {
         let payload: Data?
         if format == .json {
             payload = doc.jsonData()
+        } else if format == .pdf {
+            payload = pdfData(doc)
         } else {
             payload = doc.text().data(using: .utf8)
         }

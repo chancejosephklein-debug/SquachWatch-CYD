@@ -181,9 +181,12 @@ final class EngineController: NSObject, ObservableObject {
         let current = String(cString: sqw_ios_state())
         if current != stateText {
             stateText = current
-            // The device has a speaker. On iPhone the alert gets a vibration.
+            // The device has a speaker. On iPhone the alert gets a vibration,
+            // unless quiet hours are on or the match was a known device.
             if current == "ALERT" || current == "WATCH_ALERT" {
-                alertFeedback.notificationOccurred(.warning)
+                if !AlertGate.hapticSuppressed() {
+                    alertFeedback.notificationOccurred(.warning)
+                }
             }
             onScreenChange?(current)
         }

@@ -229,10 +229,10 @@ let doc = ReportDocument(
     limitations: ReportDocument.standardLimitations
 )
 let reportText = doc.text()
-check("report heading", reportText.hasPrefix("BLUETOOTH REPORT\nGenerated: 2027-01-15T08:00:00Z\nApp: Squatcher 19.0 · Firmware SquatchWatch 1.56.0"), "\(reportText.prefix(100))")
+check("report heading", reportText.hasPrefix("BLUETOOTH REPORT\nGenerated: 2027-01-15T08:00:00Z\nApp: Squatcher 20.0 · Firmware SquatchWatch 1.56.0"), "\(reportText.prefix(100))")
 check("report sections and indent", reportText.contains("BLUETOOTH OBSERVATIONS\n  During this period") && reportText.contains("EMPTY SECTION\n  (none)"))
 check("report has limitations and end", reportText.contains("LIMITATIONS") && reportText.contains("Siren classification is a loudness-and-tone heuristic") && reportText.hasSuffix("END OF REPORT\n"))
-check("report covers six kinds", ReportKind.allCases.count == 6 && ReportKind.allCases.map { $0.heading }.allSatisfy { !$0.isEmpty })
+check("report covers seven kinds", ReportKind.allCases.count == 7 && ReportKind.allCases.map { $0.heading }.allSatisfy { !$0.isEmpty } && ReportKind.route.heading == "ROUTE REPORT")
 if let data = doc.jsonData(), let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
     let sections = obj["sections"] as? [[String: Any]]
     check("report json fields", (obj["report"] as? String) == "bluetooth" && (obj["app_version"] as? String) == AppInfo.version && (obj["firmware_version"] as? String) == AppInfo.firmware && sections?.count == 2)
@@ -422,6 +422,117 @@ let bgSession = ScanLogStore.parse(liveText + "# ended,2026-12-24T09:01:00Z\n# e
 check("background stop keeps its own reason", bgSession.stateText == "App went to background" && bgSession.durationSeconds == 60)
 let emptySession = ScanLogStore.parse("", url: sURL, name: "scan-e.csv", live: false, modified: sMod)
 check("empty scan file is interrupted with no data", emptySession.devices.isEmpty && emptySession.wifi.isEmpty && emptySession.isInterrupted && emptySession.adverts == 0)
+
+// MARK: - v20 Field Kit helpers
+
+// Evidence tiers map the firmware grade to plain words.
+check("tier strong", EvidenceTier.tier(level: .strong, isMatch: true) == .strongMatch)
+check("tier partial", EvidenceTier.tier(level: .partial, isMatch: true) == .possibleMatch)
+check("tier weak", EvidenceTier.tier(level: .weak, isMatch: true) == .unusual)
+check("tier no match", EvidenceTier.tier(level: .strong, isMatch: false) == .none && EvidenceTier.tier(level: .unknown, isMatch: true) == .unusual)
+check("tier texts", EvidenceTier.allCases.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty } && EvidenceTier.none.label == "No signature match")
+
+// Quiet hours and the repeat window.
+check("quiet 22-7 late evening", AlertPolicy.inQuiet(hour: 23, start: 22, end: 7))
+check("quiet 22-7 early morning", AlertPolicy.inQuiet(hour: 2, start: 22, end: 7))
+check("quiet 22-7 ends at 7", !AlertPolicy.inQuiet(hour: 7, start: 22, end: 7) && !AlertPolicy.inQuiet(hour: 12, start: 22, end: 7) && !AlertPolicy.inQuiet(hour: 21, start: 22, end: 7))
+check("quiet same hour is off", !AlertPolicy.inQuiet(hour: 5, start: 5, end: 5))
+check("quiet daytime range", AlertPolicy.inQuiet(hour: 9, start: 9, end: 17) && !AlertPolicy.inQuiet(hour: 17, start: 9, end: 17) && !AlertPolicy.inQuiet(hour: 8, start: 9, end: 17))
+let policy = AlertPolicy(quietEnabled: true, quietStartHour: 22, quietEndHour: 7, repeatMinutes: 5)
+var quietCal = Calendar(identifier: .gregorian)
+quietCal.timeZone = TimeZone(secondsFromGMT: 0)!
+let lateDate = quietCal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 23, minute: 30))!
+let noonDate = quietCal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 12, minute: 0))!
+check("policy quiet at 11:30 PM", policy.isQuiet(now: lateDate, calendar: quietCal) && !policy.isQuiet(now: noonDate, calendar: quietCal))
+check("policy quiet off switch", !AlertPolicy(quietEnabled: false, quietStartHour: 22, quietEndHour: 7, repeatMinutes: 5).isQuiet(now: lateDate, calendar: quietCal))
+let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+check("repeat allows first alert", AlertPolicy.allowsRepeat(last: nil, now: t0, minutes: 5))
+check("repeat blocks inside window", !AlertPolicy.allowsRepeat(last: t0, now: t0.addingTimeInterval(240), minutes: 5))
+check("repeat allows after window", AlertPolicy.allowsRepeat(last: t0, now: t0.addingTimeInterval(300), minutes: 5))
+check("repeat window off", AlertPolicy.allowsRepeat(last: t0, now: t0.addingTimeInterval(1), minutes: 0))
+check("hour titles", AlertPolicy.hourTitle(0) == "12 AM" && AlertPolicy.hourTitle(7) == "7 AM" && AlertPolicy.hourTitle(12) == "12 PM" && AlertPolicy.hourTitle(22) == "10 PM")
+check("repeat titles", AlertPolicy.repeatTitle(0) == "Every alert" && AlertPolicy.repeatTitle(5) == "Once per 5 min")
+
+// The user's own feedback counts.
+var fb = FeedbackStats()
+check("empty feedback stats", fb.total == 0 && fb.lines.isEmpty && fb.line(for: "detection") == nil)
+fb.add(kind: "detection", label: .real)
+fb.add(kind: "detection", label: .real)
+fb.add(kind: "detection", label: .notReal)
+fb.add(kind: "siren", label: .unsure)
+check("feedback total", fb.total == 4)
+check("feedback hit rate line", fb.line(for: "detection") == "Detection: 2 real, 1 not real · 67% of judged alerts were real", fb.line(for: "detection") ?? "nil")
+check("feedback unsure line", fb.line(for: "siren") == "Siren: 1 unsure" && fb.lines.count == 2)
+
+// Coverage wording.
+check("coverage durations", CoverageReport.duration(45) == "45 s" && CoverageReport.duration(120) == "2 min" && CoverageReport.duration(3600) == "1 h" && CoverageReport.duration(4380) == "1 h 13 min")
+let cov = CoverageSnapshot(started: gen, sessionSeconds: 3600, bleSeconds: 2700, bleGaps: 2, wifiSweeps: 4, sirenSeconds: 90, adverts: 1200)
+let covLines = CoverageReport.lines(cov)
+check("coverage lines", covLines.contains("Session: 1 h") && covLines.contains("Bluetooth on for 45 min of 1 h · 2 pauses") && covLines.contains("Wi-Fi sweeps completed: 4") && covLines.contains("Microphone listened for 90 s"), "\(covLines)")
+check("coverage limits line", covLines.last?.hasPrefix("Not checked:") == true && CoverageReport.lines(CoverageSnapshot()).contains("Bluetooth on for 0 s of 0 s"))
+
+// Follow-me check: same advert shape in separate places.
+let fmBase = Date(timeIntervalSince1970: 1_800_000_000)
+func fms(_ fp: String, _ key: String, _ lat: Double?, _ lon: Double?, name: String = "", type: String = "", offset: Double = 0) -> FollowMeSighting {
+    FollowMeSighting(fingerprint: fp, deviceKey: key, name: name, type: type, lat: lat, lon: lon, firstSeen: fmBase.addingTimeInterval(offset), lastSeen: fmBase.addingTimeInterval(offset + 60))
+}
+let homeS = fms("fpA", "AA:01", 39.0, -121.0, name: "Tag", type: "AIRTAG")
+let homeS2 = fms("fpA", "AA:02", 39.0, -121.0, offset: 100)
+let townS = fms("fpA", "AA:03", 39.02, -121.0, name: "Tag", type: "AIRTAG", offset: 3600)
+let roadS = fms("fpA", "AA:04", 39.0, -121.02, name: "Tag", offset: 7200)
+let follow = FollowMeAnalyzer.analyze([homeS, homeS2, townS, roadS])
+check("follow-me finds cross-place shape", follow.count == 1 && follow[0].places == 3 && follow[0].addresses == 4 && follow[0].spanMeters > 1500 && follow[0].label == "Tag" && follow[0].type == "AIRTAG", "\(follow.first?.places ?? 0) places")
+check("follow-me lists reasons", follow.first?.reasons.contains(where: { $0.contains("separate places") }) == true && follow.first?.reasons.contains(where: { $0.contains("does not prove") }) == true)
+let samePlace = FollowMeAnalyzer.analyze([fms("fpB", "BB:01", 39.0, -121.0), fms("fpB", "BB:02", 39.0005, -121.0, offset: 50)])
+check("follow-me ignores one place", samePlace.isEmpty)
+let oneAddr = FollowMeAnalyzer.analyze([fms("fpC", "CC:01", 39.0, -121.0), fms("fpC", "CC:01", 39.03, -121.0, offset: 500)])
+check("follow-me works with one address", oneAddr.count == 1 && oneAddr[0].addresses == 1 && oneAddr[0].places == 2)
+let noLoc = FollowMeAnalyzer.analyze([fms("fpD", "DD:01", nil, nil), fms("fpD", "DD:02", 39.0, -121.0), fms("", "EE:01", 39.0, -121.0), fms("", "EE:02", 39.05, -121.0)])
+check("follow-me skips missing locations and empty shapes", noLoc.isEmpty)
+let twoShapes = FollowMeAnalyzer.analyze([fms("fpE", "E1", 39.0, -121.0), fms("fpE", "E1", 39.03, -121.0), fms("fpF", "F1", 39.0, -121.0), fms("fpF", "F1", 39.0, -121.03)])
+check("follow-me keeps shapes separate", twoShapes.count == 2 && Set(twoShapes.map { $0.fingerprint }) == Set(["fpE", "fpF"]))
+
+// Places and freshness.
+let places = [PlacePoint(id: "1", name: "Home", lat: 39.0, lon: -121.0), PlacePoint(id: "2", name: "Work", lat: 39.1, lon: -121.0)]
+check("nearest place", PlaceMatch.nearest(lat: 39.0005, lon: -121.0, places: places)?.name == "Home")
+check("nearest place far away", PlaceMatch.nearest(lat: 40.0, lon: -121.0, places: places) == nil && PlaceMatch.nearest(lat: 39.0005, lon: -121.0, places: []) == nil)
+check("nearest place picks the closer one", PlaceMatch.nearest(lat: 39.099, lon: -121.0, places: places)?.name == "Work")
+check("freshness text", Freshness.ageText(since: t0, now: t0.addingTimeInterval(2)) == "just now" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(30)) == "30 s ago" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(300)) == "5 min ago" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(7300)) == "2 h ago" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(3 * 86400)) == "3 d ago")
+check("freshness stale check", Freshness.isStale(since: t0, now: t0.addingTimeInterval(120), after: 60) && !Freshness.isStale(since: t0, now: t0.addingTimeInterval(30), after: 60))
+
+// WAV clip data.
+let pcm = WavWriter.pcm16Mono(samples: [0, 0.5, -0.5, 1.0, -1.0], sampleRate: 16000)
+let pcmBytes = [UInt8](pcm)
+func le16At(_ b: [UInt8], _ o: Int) -> Int { Int(b[o]) | (Int(b[o + 1]) << 8) }
+func le32At(_ b: [UInt8], _ o: Int) -> Int { Int(b[o]) | (Int(b[o + 1]) << 8) | (Int(b[o + 2]) << 16) | (Int(b[o + 3]) << 24) }
+check("wav header", pcm.count == 54 && String(bytes: pcmBytes[0..<4], encoding: .ascii) == "RIFF" && String(bytes: pcmBytes[8..<12], encoding: .ascii) == "WAVE" && le32At(pcmBytes, 4) == 46 && le16At(pcmBytes, 22) == 1 && le32At(pcmBytes, 24) == 16000 && le16At(pcmBytes, 34) == 16 && String(bytes: pcmBytes[36..<40], encoding: .ascii) == "data" && le32At(pcmBytes, 40) == 10, "\(pcm.count) bytes")
+check("wav samples", Int16(bitPattern: UInt16(le16At(pcmBytes, 44))) == 0 && Int16(bitPattern: UInt16(le16At(pcmBytes, 46))) == 16383 && Int16(bitPattern: UInt16(le16At(pcmBytes, 48))) == -16383 && Int16(bitPattern: UInt16(le16At(pcmBytes, 50))) == 32767 && Int16(bitPattern: UInt16(le16At(pcmBytes, 52))) == -32767)
+
+// ZIP backup writer and reader.
+check("crc32 check value", ZipArchive.crc32(Data("123456789".utf8)) == 0xCBF43926)
+let zipEntries = [ZipArchive.Entry(name: "SquachWatch-Logs/notes.txt", data: Data("hello siren\n".utf8)), ZipArchive.Entry(name: "empty.bin", data: Data()), ZipArchive.Entry(name: "ApplicationSupport/SquachWatch/raw.bin", data: Data([0, 1, 2, 255, 128]))]
+let zipData = ZipArchive.make(entries: zipEntries, date: gen)
+check("zip starts with local header", zipData.count > 100 && zipData.prefix(4) == Data([0x50, 0x4B, 0x03, 0x04]))
+let unzipped = ZipArchive.extract(zipData)
+check("zip round trip", unzipped.count == 3 && unzipped["SquachWatch-Logs/notes.txt"] == Data("hello siren\n".utf8) && unzipped["empty.bin"] == Data() && unzipped["ApplicationSupport/SquachWatch/raw.bin"] == Data([0, 1, 2, 255, 128]))
+check("zip reader rejects garbage", ZipArchive.extract(Data("not a zip".utf8)).isEmpty && ZipArchive.make(entries: []).count == 22)
+
+// Room-noise calibration raises the tone floor but never hides every siren.
+let calAnalyzer = SirenAnalyzer()
+calAnalyzer.noiseFloorDb = -50
+check("calibration floor from noisy room", abs(calAnalyzer.calibrationFloor - (-38)) < 0.001 && abs(calAnalyzer.effectiveFloor - (-38)) < 0.001, "\(calAnalyzer.calibrationFloor)")
+var calLoud = SirenDecision(active: false, pattern: "", confidence: 0, quality: .weak, span: 0, rangeHz: 0, reversals: 0, dwell: 0, frames: 0, levelDb: -90, dominantHz: 0, tonal: 0)
+for frame in SirenSelfTest.wail(db: -30, tonal: 22) { calLoud = calAnalyzer.process(frame) }
+let calRejected = SirenSelfTest.decide(SirenSelfTest.wail(db: -42, tonal: 22), noiseFloorDb: -50)
+check("calibration keeps a loud siren", calLoud.active && calLoud.pattern == "Wail")
+check("calibration rejects a tone under the raised floor", !calRejected.active, calRejected.pattern)
+let quietRoom = SirenAnalyzer()
+quietRoom.noiseFloorDb = -64
+check("calibration floor from quiet room", abs(quietRoom.calibrationFloor - (-52)) < 0.001 && abs(quietRoom.effectiveFloor - (-52)) < 0.001, "\(quietRoom.calibrationFloor)")
+check("calibration floor capped and off by default", SirenAnalyzer().calibrationFloor == -90 && SirenAnalyzer().effectiveFloor == SirenSensitivity.normal.levelFloor, "\(SirenAnalyzer().effectiveFloor)")
+let uncalQuiet = SirenAnalyzer()
+uncalQuiet.noiseFloorDb = -20
+check("calibration floor cap at -38", abs(uncalQuiet.calibrationFloor - (-38)) < 0.001)
 
 // MARK: - Result
 

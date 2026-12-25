@@ -8,6 +8,8 @@ struct DeviceDetailView: View {
     let device: BleDevice
     let tracked: Bool
     @ObservedObject private var store: ObservationStore
+    @ObservedObject private var known: KnownDevicesStore
+    @ObservedObject private var meta: DeviceMetaStore
     let onTrack: () -> Void
     let onClose: () -> Void
     // The firmware's device page for this match, looked up once when the card
@@ -15,11 +17,17 @@ struct DeviceDetailView: View {
     private let info: DetectionInfoText?
     // History stored on the phone for this private address.
     @State private var history: DeviceHistory?
+    @State private var labelText = ""
+    @State private var noteText = ""
+    @State private var savedNote = ""
+    @State private var metaLoaded = false
 
-    init(device: BleDevice, tracked: Bool, store: ObservationStore, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(device: BleDevice, tracked: Bool, store: ObservationStore, known: KnownDevicesStore, meta: DeviceMetaStore, onTrack: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.device = device
         self.tracked = tracked
         _store = ObservedObject(wrappedValue: store)
+        _known = ObservedObject(wrappedValue: known)
+        _meta = ObservedObject(wrappedValue: meta)
         self.onTrack = onTrack
         self.onClose = onClose
         if let match = device.match {
@@ -116,6 +124,11 @@ struct DeviceDetailView: View {
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
+                let tier = EvidenceTier.tier(level: classification?.level ?? .unknown, isMatch: classification != nil)
+                Text("\(tier.label) · \(tier.detail)")
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let cls = classification {
                     Text("\(cls.type) · \(cls.title.isEmpty ? cls.vendor : cls.title)")
                         .font(.subheadline.weight(.semibold))
@@ -271,12 +284,92 @@ struct DeviceDetailView: View {
         return "\(seconds / 60) min ago"
     }
 
+    // v20: your own label wins over the advert name.
+    private var displayTitle: String {
+        let custom = meta.meta(device.id).label
+        if !custom.isEmpty { return custom }
+        return device.name.isEmpty ? "Unnamed device" : device.name
+    }
+
+    // v20: known device toggle and your label and note for this device.
+    private var knownPanel: some View {
+        let isKnown = known.isKnown(device)
+        let fallback = displayTitle == "Unnamed device" ? (device.match?.title ?? "this device") : displayTitle
+        return Panel {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Known device")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Text(isKnown
+                         ? "Left out of detection alerts, the area list and the flagged counts. It keeps its KNOWN tag in the nearby list and stays in the scan log."
+                         : "Mark your own gear once. It keeps its KNOWN tag and stays in the scan log, but raises no alert, adds nothing to the area list and stays out of the flagged counts.")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                Toggle("", isOn: Binding(get: { isKnown }, set: { _ in
+                    let clean = labelText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    known.toggle(deviceKey: device.id, fingerprint: known.fingerprint(for: device), label: clean.isEmpty ? fallback : clean)
+                }))
+                .labelsHidden()
+                .tint(Theme.sky)
+                .accessibilityLabel("Known device")
+            }
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.vertical, 11)
+            RowDivider()
+            VStack(alignment: .leading, spacing: 7) {
+                PanelLabel("Your label")
+                TextField("My device name", text: $labelText)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 38)
+                    .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+                PanelLabel("Your note")
+                TextField("Why it is known or what to check", text: $noteText)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 38)
+                    .background(Theme.panelRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+                HStack(spacing: 8) {
+                    SmallButton(title: "Save", systemImage: "checkmark", tint: Theme.mint) {
+                        meta.set(key: device.id, label: labelText, note: noteText)
+                        savedNote = "Saved on this iPhone."
+                    }
+                    .accessibilityLabel("Save your label and note for this device")
+                    if !savedNote.isEmpty {
+                        Text(savedNote)
+                            .font(.caption)
+                            .foregroundColor(Theme.mint)
+                    }
+                    Spacer(minLength: 4)
+                }
+            }
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.vertical, 11)
+        }
+    }
+
+    private func loadMeta() {
+        guard !metaLoaded else { return }
+        metaLoaded = true
+        let m = meta.meta(device.id)
+        labelText = m.label
+        noteText = m.note
+    }
+
     var body: some View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(device.name.isEmpty ? "Unnamed device" : device.name)
+                        Text(displayTitle)
                             .font(.title3.weight(.bold))
                             .foregroundColor(.white)
                             .lineLimit(2)
@@ -286,6 +379,7 @@ struct DeviceDetailView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                    knownPanel
                     if let match = device.match {
                         matchPanel(match)
                     }
@@ -385,7 +479,10 @@ struct DeviceDetailView: View {
                 }
             }
         }
-        .task(id: device.id) { loadHistory() }
+        .task(id: device.id) {
+            loadHistory()
+            loadMeta()
+        }
         // The store publishes fresh statistics after new rows are saved, so an
         // open card picks up new stored rows without being reopened.
         .onChange(of: store.stats) { _ in loadHistory() }

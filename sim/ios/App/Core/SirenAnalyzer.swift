@@ -118,6 +118,22 @@ final class SirenAnalyzer {
         }
     }
 
+    // Room noise floor measured by the quiet-room calibration, in dBFS.
+    // -90 (the default) means "not calibrated" and changes nothing.
+    var noiseFloorDb: Double = -90
+
+    // A calibrated room raises the tone floor: a tone must stand about 12 dB
+    // above the measured room. The raise stops at -38 dBFS so a loud room
+    // never hides every siren.
+    var calibrationFloor: Double {
+        guard noiseFloorDb.isFinite, noiseFloorDb > -80 else { return -90 }
+        return min(-38, noiseFloorDb + 12)
+    }
+
+    var effectiveFloor: Double {
+        max(sensitivity.levelFloor, calibrationFloor)
+    }
+
     private(set) var history: [SirenFrame] = []
 
     func reset() {
@@ -131,8 +147,9 @@ final class SirenAnalyzer {
         }
         let now = frame.t
         let setting = sensitivity
+        let floor = effectiveFloor
         let recent = history.filter { f in
-            guard now - f.t <= SirenAnalyzer.window, f.db > setting.levelFloor, f.hz > 420, f.hz < 2100 else { return false }
+            guard now - f.t <= SirenAnalyzer.window, f.db > floor, f.hz > 420, f.hz < 2100 else { return false }
             let needed = f.db < -46 ? setting.tonalQuiet : setting.tonalLoud
             return f.tonal > needed
         }
@@ -291,9 +308,10 @@ enum SirenSelfTest {
         steps(duration: duration, db: db, tonal: tonal) { _ in 1000 }
     }
 
-    static func decide(_ frames: [SirenFrame], sensitivity: SirenSensitivity = .normal) -> SirenDecision {
+    static func decide(_ frames: [SirenFrame], sensitivity: SirenSensitivity = .normal, noiseFloorDb: Double = -90) -> SirenDecision {
         let analyzer = SirenAnalyzer()
         analyzer.sensitivity = sensitivity
+        analyzer.noiseFloorDb = noiseFloorDb
         var last = SirenDecision(active: false, pattern: "", confidence: 0, quality: .weak, span: 0, rangeHz: 0, reversals: 0, dwell: 0, frames: 0, levelDb: -90, dominantHz: 0, tonal: 0)
         for frame in frames {
             last = analyzer.process(frame)

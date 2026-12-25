@@ -118,17 +118,32 @@ struct WatchWifiCard: View {
 struct WifiDeviceRow: View {
     let device: WifiLanDevice
     var compact = false
+    // v20: true when this host address was not stored before today.
+    var newHere = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
             ScanCategoryBadge(category: device.flagged ? device.type : device.kind, matched: device.flagged)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(spacing: 5) {
+                    Text(device.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if newHere {
+                        Text("NEW HERE")
+                            .font(.system(size: 8, weight: .heavy))
+                            .foregroundColor(Theme.sky)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Theme.sky.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().stroke(Theme.sky.opacity(0.28), lineWidth: 1))
+                            .fixedSize()
+                            .accessibilityLabel("Not seen on this network before today")
+                    }
+                }
                 Text(device.subtitle)
                     .font(.caption.monospacedDigit())
                     .foregroundColor(device.flagged ? Theme.mint : Theme.textSecondary)

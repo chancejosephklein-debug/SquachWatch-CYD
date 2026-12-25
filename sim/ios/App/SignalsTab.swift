@@ -46,6 +46,10 @@ struct SignalsTab: View {
     @ObservedObject private var localNet: LocalNetworkManager
     @ObservedObject private var wifiLan: WifiLanScanner
     @ObservedObject private var area: AreaSightingsStore
+    @ObservedObject private var known: KnownDevicesStore
+    @ObservedObject private var meta: DeviceMetaStore
+    @ObservedObject private var places: PlacesStore
+    @ObservedObject private var nearbyWifi: NearbyWifiSensor
     private let store: ObservationStore
     @AppStorage("signalsSort") private var sortRaw = BleSort.signal.rawValue
     @State private var bleCategory: DeviceCategory? = nil
@@ -54,6 +58,10 @@ struct SignalsTab: View {
     @FocusState private var bleSearchFocused: Bool
     @State private var selectedDevice: DevicePick? = nil
     @State private var pickedWifi: WifiPick? = nil
+    @State private var showMap = false
+    @State private var showTrackerCheck = false
+    @State private var knownHosts: Set<String> = []
+    @State private var knownHostsLoaded = false
 
     init(model: AppModel) {
         _ble = ObservedObject(wrappedValue: model.ble)
@@ -61,6 +69,10 @@ struct SignalsTab: View {
         _localNet = ObservedObject(wrappedValue: model.localNet)
         _wifiLan = ObservedObject(wrappedValue: model.wifiLan)
         _area = ObservedObject(wrappedValue: model.area)
+        _known = ObservedObject(wrappedValue: model.known)
+        _meta = ObservedObject(wrappedValue: model.meta)
+        _places = ObservedObject(wrappedValue: model.places)
+        _nearbyWifi = ObservedObject(wrappedValue: model.nearbyWifi)
         self.store = model.store
     }
 
@@ -68,15 +80,44 @@ struct SignalsTab: View {
 
     var body: some View {
         PageScroll {
-            PageHeader(title: "Signals", subtitle: "Nearby Bluetooth, area catches and this network.")
+            PageHeader(title: "Signals", subtitle: "Nearby Bluetooth, area catches and this network.") {
+                SettingsGearButton()
+            }
             sensorPanel
             nearbyBleSection
             areaScanSection
+            NearbyWifiCardView(sensor: nearbyWifi)
             wifiSection
             NoteText("Engine \(AppInfo.firmware) · Logs: Files › On My iPhone › Squatcher › SquachWatch-Logs")
         }
-        .onAppear { localNet.start() }
+        .onAppear {
+            localNet.start()
+            loadKnownHosts()
+        }
         .onDisappear { localNet.stop() }
+        .onChange(of: wifiLan.lastScan) { _ in loadKnownHosts() }
+        .sheet(isPresented: $showMap) {
+            FieldMapView(area: area, places: places, location: location, store: store) {
+                showMap = false
+            }
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showTrackerCheck) {
+            NavigationView {
+                TrackerCheckView(store: store, known: known)
+                    .background(AppBackground())
+                    .navigationTitle("Tracker check")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("Close") { showTrackerCheck = false }
+                                .foregroundColor(Theme.mint)
+                        }
+                    }
+            }
+            .preferredColorScheme(.dark)
+            .presentationDragIndicator(.visible)
+        }
         .sheet(item: $selectedDevice) { pick in
             deviceDetail(for: pick)
                 .presentationDragIndicator(.visible)
@@ -183,7 +224,24 @@ struct SignalsTab: View {
     // MARK: Area scan
 
     private var areaScanSection: some View {
-        AreaScanSection(area: area, location: location, scanning: ble.scanning)
+        AreaScanSection(
+            area: area,
+            location: location,
+            scanning: ble.scanning,
+            places: places,
+            onMap: { showMap = true },
+            onTrackerCheck: { showTrackerCheck = true }
+        )
+    }
+
+    // v20: Wi-Fi host addresses stored before today, for the NEW HERE tag.
+    // A host address is the IP on this network (stored as the device key).
+    private func loadKnownHosts() {
+        let start = Calendar.current.startOfDay(for: Date())
+        store.wifiHostsSeenBefore(start) { hosts in
+            knownHosts = hosts
+            knownHostsLoaded = true
+        }
     }
 
     // MARK: Nearby BLE devices
@@ -191,7 +249,7 @@ struct SignalsTab: View {
     private var filteredDevices: [BleDevice] {
         var list = ble.devices
         if let category = bleCategory { list = list.filter { $0.category == category } }
-        if bleFlaggedOnly { list = list.filter { $0.match != nil } }
+        if bleFlaggedOnly { list = list.filter { $0.match != nil && !known.isKnown($0) } }
         let query = bleQuery.trimmingCharacters(in: .whitespaces).lowercased()
         if !query.isEmpty {
             list = list.filter { d in
@@ -451,7 +509,10 @@ struct SignalsTab: View {
     }
 
     private func deviceRow(_ device: BleDevice) -> some View {
-        Button {
+        let custom = meta.meta(device.id).label
+        let title = custom.isEmpty ? (device.name.isEmpty ? "Unnamed device" : device.name) : custom
+        let knownDevice = known.isKnown(device)
+        return Button {
             selectedDevice = DevicePick(id: device.id)
         } label: {
             HStack(spacing: 8) {
@@ -461,11 +522,21 @@ struct SignalsTab: View {
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(device.name.isEmpty ? "Unnamed device" : device.name)
+                        Text(title)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundColor(device.name.isEmpty ? Theme.textSecondary : .white)
+                            .foregroundColor(device.name.isEmpty && custom.isEmpty ? Theme.textSecondary : .white)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                        if knownDevice {
+                            Text("KNOWN")
+                                .font(.system(size: 9, weight: .heavy))
+                                .foregroundColor(Theme.sky)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Theme.sky.opacity(0.14), in: Capsule())
+                                .overlay(Capsule().stroke(Theme.sky.opacity(0.28), lineWidth: 1))
+                                .fixedSize()
+                        }
                         if device.firstSeen.timeIntervalSinceNow > -30 {
                             Text("NEW")
                                 .font(.system(size: 9, weight: .heavy))
@@ -496,7 +567,7 @@ struct SignalsTab: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RowButtonStyle())
-        .accessibilityLabel("\(device.name.isEmpty ? "Unnamed device" : device.name), \(device.category.rawValue), \(device.rssi) dBm")
+        .accessibilityLabel("\(title), \(device.category.rawValue), \(device.rssi) dBm\(knownDevice ? ", known device" : "")")
         .accessibilityHint("Shows signal history and tracking.")
     }
 
@@ -546,6 +617,8 @@ struct SignalsTab: View {
                 device: device,
                 tracked: ble.trackedId == device.id,
                 store: store,
+                known: known,
+                meta: meta,
                 onTrack: { ble.toggleTrack(device.id, name: device.name) },
                 onClose: { selectedDevice = nil }
             )
@@ -585,8 +658,11 @@ struct SignalsTab: View {
                     Button {
                         pickedWifi = WifiPick(device: item.element)
                     } label: {
-                        WifiDeviceRow(device: item.element)
-                            .contentShape(Rectangle())
+                        WifiDeviceRow(
+                            device: item.element,
+                            newHere: knownHostsLoaded && !knownHosts.contains(item.element.ip)
+                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(RowButtonStyle())
                     .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")

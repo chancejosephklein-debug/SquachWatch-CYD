@@ -12,6 +12,7 @@ struct LogTab: View {
     @ObservedObject private var area: AreaSightingsStore
     @ObservedObject private var siren: SirenLogStore
     @ObservedObject private var wifi: WifiLanScanner
+    private let nearbyWifi: NearbyWifiSensor
     private let store: ObservationStore
     @State private var logFilter: String? = nil
     @State private var logQuery = ""
@@ -24,22 +25,26 @@ struct LogTab: View {
         _area = ObservedObject(wrappedValue: model.area)
         _siren = ObservedObject(wrappedValue: model.sirenLog)
         _wifi = ObservedObject(wrappedValue: model.wifiLan)
+        self.nearbyWifi = model.nearbyWifi
         self.store = model.store
     }
 
     var body: some View {
         PageScroll {
             PageHeader(title: "Log", subtitle: logSubtitleText) {
-                if logMode == .detections, let url = log.fileURL {
-                    ShareLink(item: url) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(Theme.mint)
-                            .frame(width: 40, height: 40)
-                            .background(Theme.panelRaised, in: Circle())
-                            .overlay(Circle().stroke(Theme.stroke, lineWidth: 1))
+                HStack(spacing: 8) {
+                    if logMode == .detections, let url = log.fileURL {
+                        ShareLink(item: url) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(Theme.mint)
+                                .frame(width: 40, height: 40)
+                                .background(Theme.panelRaised, in: Circle())
+                                .overlay(Circle().stroke(Theme.stroke, lineWidth: 1))
+                        }
+                        .accessibilityLabel("Share the log file")
                     }
-                    .accessibilityLabel("Share the log file")
+                    SettingsGearButton()
                 }
             }
             logModeBar
@@ -48,7 +53,7 @@ struct LogTab: View {
             } else if logMode == .scans {
                 scansTab
             } else {
-                DriveReportView(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi, store: store)
+                DriveReportView(log: log, scanLog: scanLog, area: area, siren: siren, wifi: wifi, nearbyWifi: nearbyWifi, store: store)
             }
         }
         .refreshable {

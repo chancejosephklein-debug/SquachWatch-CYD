@@ -17,6 +17,55 @@ struct SirenEvent: Identifiable, Equatable {
     let lat: Double?
     let lon: Double?
     let acc: Double?
+    // v20: file name of the short WAV clip saved with the event (optional).
+    var clip: String? = nil
+}
+
+// Short sound clips kept with siren events so the user can judge the tone.
+// A clip is the last 8 seconds of microphone audio, 16-bit mono WAV, in
+// Documents/SquachWatch-Logs/SirenClips. The microphone still runs only while
+// the Radar tab is open (or when drive mode keeps the listener on).
+enum SirenClip {
+    static let folder: URL = {
+        let fm = FileManager.default
+        let docs = (try? fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? fm.temporaryDirectory
+        let dir = docs.appendingPathComponent("SquachWatch-Logs/SirenClips", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static let nameFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
+
+    static func fileName(for start: Date) -> String {
+        "siren-\(nameFormatter.string(from: start)).wav"
+    }
+
+    static func url(for start: Date) -> URL {
+        folder.appendingPathComponent(fileName(for: start))
+    }
+
+    static func exists(for start: Date) -> Bool {
+        FileManager.default.fileExists(atPath: url(for: start).path)
+    }
+
+    // Saves the audio held in memory as a 16-bit mono WAV. Returns the file
+    // name, or nil when there was no audio.
+    static func save(samples: [Float], sampleRate: Double, start: Date) -> String? {
+        guard samples.count >= 2048 else { return nil }
+        let name = fileName(for: start)
+        let data = WavWriter.pcm16Mono(samples: samples, sampleRate: sampleRate)
+        do {
+            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+            return name
+        } catch {
+            return nil
+        }
+    }
 }
 
 // One parsed row of today's siren log, for the recent events list on the
@@ -194,6 +243,9 @@ final class SirenDetector: ObservableObject {
     @Published private(set) var confidence: Double = 0
     @Published private(set) var qualityText = ""
     @Published private(set) var sensitivityTitle = SirenSensitivity.normal.title
+    // v20: quiet-room calibration and the saved clip state.
+    @Published private(set) var calibrating = false
+    @Published private(set) var calibrationText = "Not calibrated. Tap Calibrate room while listening."
 
     // Called on the main thread when a siren tone starts and when it ends.
     var onDetected: ((String, Double) -> Void)?
@@ -233,6 +285,13 @@ final class SirenDetector: ObservableObject {
     private var lastPublish: TimeInterval = 0
     // Time (since the reference date) of the newest audio buffer analysed.
     private var lastFrameTime: TimeInterval = 0
+    // Queue-only: ring buffer of recent mono audio for the siren clip.
+    private var clipSamples: [Float] = []
+    private var clipRate: Double = 44100
+    private let clipLimitSeconds = 8.0
+    // Queue-only: quiet-room calibration window.
+    private var calibrateEnd: TimeInterval = 0
+    private var calibrateSamples: [Double] = []
 
     private let fftSize = 2048
     private let log2n: vDSP_Length = 11
@@ -262,6 +321,38 @@ final class SirenDetector: ObservableObject {
         ) { [weak self] _ in
             self?.handleMediaReset()
         }
+        // Apply a room-noise calibration saved by an earlier run.
+        let savedFloor = UserDefaults.standard.object(forKey: FieldKitKeys.sirenNoiseFloor) as? Double ?? -90
+        calibrationText = SirenDetector.calibrationSummary(savedFloor)
+        queue.async {
+            self.analyzer.noiseFloorDb = savedFloor
+        }
+    }
+
+    // Plain words for a calibrated room-noise floor.
+    static func calibrationSummary(_ floorDb: Double) -> String {
+        guard floorDb.isFinite, floorDb > -80 else {
+            return "Not calibrated. Tap Calibrate room while listening."
+        }
+        let a = SirenAnalyzer()
+        a.noiseFloorDb = floorDb
+        return "Room noise \(Int(floorDb.rounded())) dBFS · tone floor \(Int(a.calibrationFloor.rounded())) dBFS"
+    }
+
+    // Measures the room for 6 seconds, then raises the tone floor to stand
+    // about 12 dB above it (capped at -38 dBFS). Needs the microphone on.
+    func calibrate() {
+        guard listening else {
+            calibrationText = "Tap Listen first, then Calibrate room. Stay quiet for 6 s."
+            return
+        }
+        let end = Date().timeIntervalSinceReferenceDate + 6
+        queue.async {
+            self.calibrateSamples = []
+            self.calibrateEnd = end
+        }
+        calibrating = true
+        calibrationText = "Measuring room noise for 6 s. Stay quiet."
     }
 
     deinit {
@@ -352,11 +443,16 @@ final class SirenDetector: ObservableObject {
         let gen = mainSession
         let setting = SirenSensitivity.from(UserDefaults.standard.string(forKey: FieldKeys.sirenSensitivity) ?? "normal")
         sensitivityTitle = setting.title
+        let savedFloor = UserDefaults.standard.object(forKey: FieldKitKeys.sirenNoiseFloor) as? Double ?? -90
         queue.async {
             self.session = gen
             self.analyzer.sensitivity = setting
+            self.analyzer.noiseFloorDb = savedFloor
             self.analyzer.reset()
             self.recentDb.removeAll()
+            self.clipSamples.removeAll()
+            self.calibrateEnd = 0
+            self.calibrateSamples = []
             self.activeSince = nil
             self.activePattern = ""
             self.fired = false
@@ -432,17 +528,12 @@ final class SirenDetector: ObservableObject {
         if fired {
             let startedAt = eventStart.timeIntervalSinceReferenceDate
             let end = max(endTime, startedAt)
-            let fix = fixProvider?()
-            event = SirenEvent(
+            event = makeEvent(
                 start: eventStart,
                 end: Date(timeIntervalSinceReferenceDate: end),
-                duration: max(0.1, end - startedAt),
                 pattern: activePattern.isEmpty ? "Wail" : activePattern,
-                peakDb: eventPeak,
-                proximity: SirenDetector.proximity(eventPeak),
-                lat: fix?.lat,
-                lon: fix?.lon,
-                acc: fix?.acc
+                peak: eventPeak,
+                duration: max(0.1, end - startedAt)
             )
         }
         analyzer.reset()
@@ -454,6 +545,24 @@ final class SirenDetector: ObservableObject {
         lastQualityText = ""
         lastFrameTime = 0
         return event
+    }
+
+    // Queue only. Builds the event record and saves the short audio clip.
+    private func makeEvent(start: Date, end: Date, pattern: String, peak: Double, duration: Double) -> SirenEvent {
+        let fix = fixProvider?()
+        let clipName = SirenClip.save(samples: clipSamples, sampleRate: clipRate, start: start)
+        return SirenEvent(
+            start: start,
+            end: end,
+            duration: duration,
+            pattern: pattern,
+            peakDb: peak,
+            proximity: SirenDetector.proximity(peak),
+            lat: fix?.lat,
+            lon: fix?.lon,
+            acc: fix?.acc,
+            clip: clipName
+        )
     }
 
     // Main thread. A media services reset invalidates the audio engine and
@@ -508,11 +617,15 @@ final class SirenDetector: ObservableObject {
         queue.async {
             self.analyzer.reset()
             self.recentDb.removeAll()
+            self.clipSamples.removeAll()
+            self.calibrateEnd = 0
+            self.calibrateSamples = []
             self.activeSince = nil
             self.activePattern = ""
             self.fired = false
         }
         FieldAudio.releaseRecording()
+        calibrating = false
         listening = false
         detected = false
         pattern = ""
@@ -599,14 +712,46 @@ final class SirenDetector: ObservableObject {
         recentDb.append((t: now, db: db))
         while let f = recentDb.first, now - f.t > 6 { recentDb.removeFirst() }
 
+        // Keep the last few seconds of audio for the siren clip.
+        if clipRate != sampleRate { clipRate = sampleRate }
+        clipSamples.append(contentsOf: input)
+        let maxClip = Int(clipLimitSeconds * clipRate)
+        if clipSamples.count > maxClip {
+            clipSamples.removeFirst(clipSamples.count - maxClip)
+        }
+
+        // Quiet-room calibration: measure the room for 6 s, then save the
+        // median level as the noise floor and raise the tone floor.
+        if calibrateEnd > 0 {
+            calibrateSamples.append(db)
+            if now >= calibrateEnd, calibrateSamples.count >= 8 {
+                calibrateEnd = 0
+                let sorted = calibrateSamples.sorted()
+                let median = sorted[sorted.count / 2]
+                calibrateSamples = []
+                analyzer.noiseFloorDb = median
+                let floor = analyzer.calibrationFloor
+                UserDefaults.standard.set(median, forKey: FieldKitKeys.sirenNoiseFloor)
+                let text = SirenDetector.calibrationSummary(median)
+                AuditLog.write("Siren room noise calibrated at \(Int(median.rounded())) dBFS · tone floor \(Int(floor.rounded())) dBFS")
+                DispatchQueue.main.async {
+                    self.calibrating = false
+                    if self.running, self.mainSession == gen {
+                        self.calibrationText = text
+                    }
+                }
+            }
+        }
+
         // Pattern, confidence and quality come from the shared analyzer; the
         // Tester self-tests run the same code on synthetic frames.
         let decision = analyzer.process(SirenFrame(t: now, hz: hz, tonal: tonal, db: db))
         let active = decision.active
         let found = decision.pattern
         let setting = analyzer.sensitivity
+        let floorNow = analyzer.effectiveFloor
         let recentWindow = analyzer.history.filter { f in
-            guard now - f.t <= SirenAnalyzer.window, f.db > setting.levelFloor, f.hz > 420, f.hz < 2100 else { return false }
+            guard now - f.t <= SirenAnalyzer.window, f.db > floorNow, f.hz > 420, f.hz < 2100 else { return false }
             return f.tonal > (f.db < -46 ? setting.tonalQuiet : setting.tonalLoud)
         }
 
@@ -633,17 +778,13 @@ final class SirenDetector: ObservableObject {
             if now - lastValid > 0.8 {
                 fired = false
                 activeSince = nil
-                let fix = fixProvider?()
-                endedEvent = SirenEvent(
+                let endDate = Date()
+                endedEvent = makeEvent(
                     start: eventStart,
-                    end: Date(),
-                    duration: max(0.1, Date().timeIntervalSince(eventStart)),
+                    end: endDate,
                     pattern: activePattern.isEmpty ? "Wail" : activePattern,
-                    peakDb: eventPeak,
-                    proximity: SirenDetector.proximity(eventPeak),
-                    lat: fix?.lat,
-                    lon: fix?.lon,
-                    acc: fix?.acc
+                    peak: eventPeak,
+                    duration: max(0.1, endDate.timeIntervalSince(eventStart))
                 )
             }
         } else if let since = activeSince, now - since > 0.5, recentWindow.isEmpty {

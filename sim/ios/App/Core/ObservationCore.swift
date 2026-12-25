@@ -8,9 +8,9 @@ import Foundation
 // the macOS build runner.
 
 enum AppInfo {
-    static let version = "19.0"
-    static let codename = "Field Intelligence"
-    static let short = "v19"
+    static let version = "20.0"
+    static let codename = "Field Kit"
+    static let short = "v20"
     static let firmware = "1.56.0"
     static let dbSchema = 1
     static let signatureVersion = "1.56.0"

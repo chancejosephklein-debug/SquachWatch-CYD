@@ -41,6 +41,35 @@ struct DeviceHistory: Equatable {
     var otherAddresses = 0
 }
 
+// One row of the history explorer (v20).
+struct StoredObservation: Identifiable, Equatable {
+    let id: String
+    let kind: ObservationKind
+    let name: String
+    let title: String
+    let type: String
+    let level: ConfidenceLevel
+    let origin: ObservationOrigin
+    let firstSeen: Date
+    let lastSeen: Date
+    let count: Int
+    let bestRssi: Int?
+    let lat: Double?
+    let lon: Double?
+    let note: String
+    let deviceKey: String
+    let category: String
+
+    var typeLabel: String { type.isEmpty ? kind.label.uppercased() : type }
+}
+
+// One bar of the history day chart.
+struct DayCount: Equatable {
+    var day: String
+    var date: Date
+    var count: Int
+}
+
 final class ObservationStore: ObservableObject {
     @Published private(set) var stats = StoreStats()
     @Published private(set) var profiles: [ObservationProfile] = []
@@ -478,6 +507,327 @@ final class ObservationStore: ObservableObject {
         }
     }
 
+    // MARK: - Field Kit queries (v20)
+
+    // Flushes the write-ahead log so a copied database file is complete.
+    func checkpoint(completion: @escaping () -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion() }
+                return
+            }
+            _ = self.exec("PRAGMA wal_checkpoint(TRUNCATE);")
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
+    func allProfiles(limit: Int = 300, completion: @escaping ([ObservationProfile]) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            let list = self.loadProfilesOnQueue(limit: limit)
+            DispatchQueue.main.async { completion(list) }
+        }
+    }
+
+    // Rows for the history explorer, newest first. `to` is exclusive.
+    func fetchObservations(
+        kind: ObservationKind?,
+        from: Date?,
+        to: Date?,
+        search: String = "",
+        limit: Int = 100,
+        offset: Int = 0,
+        productionOnly: Bool = true,
+        completion: @escaping ([StoredObservation]) -> Void
+    ) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            var parts: [String] = []
+            if kind != nil { parts.append("kind = ?") }
+            if productionOnly { parts.append("origin = 'production'") }
+            if from != nil { parts.append("last_ts >= ?") }
+            if to != nil { parts.append("last_ts < ?") }
+            let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+            if !q.isEmpty {
+                parts.append("(LOWER(name) LIKE ? OR LOWER(sig_type) LIKE ? OR LOWER(category) LIKE ? OR LOWER(note) LIKE ? OR LOWER(device_key) LIKE ?)")
+            }
+            let clause = parts.isEmpty ? "" : " WHERE " + parts.joined(separator: " AND ")
+            let sql = "SELECT id, kind, name, sig_title, sig_type, conf_level, origin, first_ts, last_ts, count, best_rssi, lat, lon, note, device_key, category FROM observations" + clause + " ORDER BY last_ts DESC LIMIT ? OFFSET ?;"
+            guard let stmt = self.prepare(sql) else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            defer { sqlite3_finalize(stmt) }
+            var idx: Int32 = 1
+            if let kind = kind {
+                self.bindText(stmt, idx, kind.rawValue)
+                idx += 1
+            }
+            if let from = from {
+                sqlite3_bind_double(stmt, idx, from.timeIntervalSince1970)
+                idx += 1
+            }
+            if let to = to {
+                sqlite3_bind_double(stmt, idx, to.timeIntervalSince1970)
+                idx += 1
+            }
+            if !q.isEmpty {
+                let like = "%" + q + "%"
+                for _ in 0..<5 {
+                    self.bindText(stmt, idx, like)
+                    idx += 1
+                }
+            }
+            sqlite3_bind_int64(stmt, idx, Int64(max(1, limit)))
+            sqlite3_bind_int64(stmt, idx + 1, Int64(max(0, offset)))
+            var rows: [StoredObservation] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                rows.append(StoredObservation(
+                    id: self.colText(stmt, 0),
+                    kind: ObservationKind.from(self.colText(stmt, 1)),
+                    name: self.colText(stmt, 2),
+                    title: self.colText(stmt, 3),
+                    type: self.colText(stmt, 4),
+                    level: ConfidenceLevel.from(self.colText(stmt, 5)),
+                    origin: ObservationOrigin.from(self.colText(stmt, 6)),
+                    firstSeen: Date(timeIntervalSince1970: self.colDouble(stmt, 7)),
+                    lastSeen: Date(timeIntervalSince1970: self.colDouble(stmt, 8)),
+                    count: self.colInt(stmt, 9),
+                    bestRssi: self.colOptInt(stmt, 10),
+                    lat: self.colOptDouble(stmt, 11),
+                    lon: self.colOptDouble(stmt, 12),
+                    note: self.colText(stmt, 13),
+                    deviceKey: self.colText(stmt, 14),
+                    category: self.colText(stmt, 15)
+                ))
+            }
+            DispatchQueue.main.async { completion(rows) }
+        }
+    }
+
+    // Production rows per local day for the last `days` days, oldest first.
+    func dayCounts(days: Int = 14, completion: @escaping ([DayCount]) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            let cal = Calendar.current
+            let count = max(1, days)
+            let start = cal.startOfDay(for: Date()).addingTimeInterval(-Double(count - 1) * 86400)
+            let sql = "SELECT strftime('%Y-%m-%d', last_ts, 'unixepoch', 'localtime') AS d, COUNT(*) FROM observations WHERE origin = 'production' AND last_ts >= ? GROUP BY d ORDER BY d;"
+            guard let stmt = self.prepare(sql) else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_double(stmt, 1, start.timeIntervalSince1970)
+            var map: [String: Int] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                map[self.colText(stmt, 0)] = self.colInt(stmt, 1)
+            }
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            var out: [DayCount] = []
+            for i in 0..<count {
+                let day = cal.date(byAdding: .day, value: i, to: start) ?? start
+                let key = f.string(from: day)
+                out.append(DayCount(day: key, date: day, count: map[key] ?? 0))
+            }
+            DispatchQueue.main.async { completion(out) }
+        }
+    }
+
+    // Deletes stored history rows in a range (optionally one kind). CSV logs
+    // and the area list are not touched. Returns how many rows were removed.
+    func deleteObservations(from: Date, to: Date, kind: ObservationKind?, completion: @escaping (Int) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion(0) }
+                return
+            }
+            let kindClause = kind.map { " AND kind = '\($0.rawValue)'" } ?? ""
+            let range = "last_ts >= \(from.timeIntervalSince1970) AND last_ts < \(to.timeIntervalSince1970)" + kindClause
+            let before = self.queryInt("SELECT COUNT(*) FROM observations WHERE \(range);")
+            if before > 0 {
+                self.exec("DELETE FROM observations WHERE \(range);")
+            }
+            self.needsRefresh = true
+            self.profilesDirty = true
+            self.lastProfileRebuild = Date.distantPast
+            self.refreshOnQueue(forceProfiles: true)
+            DispatchQueue.main.async { completion(before) }
+        }
+    }
+
+    // Writes the rows of a range to a CSV file in SquachWatch-Logs/Reports.
+    func exportObservationsCSV(from: Date, to: Date, kind: ObservationKind?, completion: @escaping (URL?) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            let kindClause = kind.map { " AND kind = '\($0.rawValue)'" } ?? ""
+            let sql = "SELECT id, kind, origin, first_ts, last_ts, count, best_rssi, lat, lon, device_key, name, category, sig_type, conf_level, match_score, note FROM observations WHERE last_ts >= \(from.timeIntervalSince1970) AND last_ts < \(to.timeIntervalSince1970)" + kindClause + " ORDER BY last_ts;"
+            guard let stmt = self.prepare(sql) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            defer { sqlite3_finalize(stmt) }
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            func esc(_ value: String) -> String {
+                if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
+                    return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                }
+                return value
+            }
+            var out = "id,kind,origin,first_utc,last_utc,count,best_rssi,lat,lon,device_key,name,category,sig_type,conf_level,match_score,note\n"
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let first = Date(timeIntervalSince1970: self.colDouble(stmt, 3))
+                let last = Date(timeIntervalSince1970: self.colDouble(stmt, 4))
+                let lat = self.colOptDouble(stmt, 8).map { String(format: "%.6f", $0) } ?? ""
+                let lon = self.colOptDouble(stmt, 9).map { String(format: "%.6f", $0) } ?? ""
+                let fields: [String] = [
+                    self.colText(stmt, 0),
+                    self.colText(stmt, 1),
+                    self.colText(stmt, 2),
+                    iso.string(from: first),
+                    iso.string(from: last),
+                    String(self.colInt(stmt, 5)),
+                    self.colOptInt(stmt, 6).map { String($0) } ?? "",
+                    lat,
+                    lon,
+                    self.colText(stmt, 10),
+                    self.colText(stmt, 11),
+                    self.colText(stmt, 12),
+                    self.colText(stmt, 13),
+                    self.colText(stmt, 14),
+                    String(self.colInt(stmt, 15)),
+                    self.colText(stmt, 16),
+                ]
+                out += fields.map(esc).joined(separator: ",") + "\n"
+            }
+            let folder = DriveReport.logsFolder().appendingPathComponent("Reports", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            let url = folder.appendingPathComponent("history-\(f.string(from: Date())).csv")
+            var ok = false
+            do {
+                try Data(out.utf8).write(to: url, options: .atomic)
+                ok = true
+            } catch {
+                ok = false
+            }
+            DispatchQueue.main.async { completion(ok ? url : nil) }
+        }
+    }
+
+    // Joined-network hosts stored on an earlier day: the baseline for the
+    // "new here" tag on the current sweep.
+    func wifiHostsSeenBefore(_ date: Date, completion: @escaping (Set<String>) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            var out: Set<String> = []
+            if let stmt = self.prepare("SELECT DISTINCT device_key FROM observations WHERE kind = 'wifi_host' AND origin = 'production' AND device_key <> '' AND first_ts < ?;") {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_double(stmt, 1, date.timeIntervalSince1970)
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    out.insert(self.colText(stmt, 0))
+                }
+            }
+            DispatchQueue.main.async { completion(out) }
+        }
+    }
+
+    // Stored Bluetooth rows with an advert shape and a position, for the
+    // follow-me check.
+    func fetchBleSightings(days: Int = 30, limit: Int = 4000, completion: @escaping ([FollowMeSighting]) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            let cutoff = Date().addingTimeInterval(-Double(max(1, days)) * 86400).timeIntervalSince1970
+            let sql = "SELECT fingerprint, device_key, name, sig_type, lat, lon, first_ts, last_ts FROM observations WHERE kind = 'ble' AND origin = 'production' AND fingerprint <> '' AND last_ts >= \(cutoff) ORDER BY last_ts DESC LIMIT \(max(1, limit));"
+            guard let stmt = self.prepare(sql) else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            defer { sqlite3_finalize(stmt) }
+            var out: [FollowMeSighting] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                out.append(FollowMeSighting(
+                    fingerprint: self.colText(stmt, 0),
+                    deviceKey: self.colText(stmt, 1),
+                    name: self.colText(stmt, 2),
+                    type: self.colText(stmt, 3),
+                    lat: self.colOptDouble(stmt, 4),
+                    lon: self.colOptDouble(stmt, 5),
+                    firstSeen: Date(timeIntervalSince1970: self.colDouble(stmt, 6)),
+                    lastSeen: Date(timeIntervalSince1970: self.colDouble(stmt, 7))
+                ))
+            }
+            DispatchQueue.main.async { completion(out) }
+        }
+    }
+
+    // Time-ordered lines for the Route report: matched Bluetooth rows, siren
+    // events and flagged joined-network hosts of one period.
+    func timelineLines(from: Date, to: Date, limit: Int = 400, completion: @escaping ([String]) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, self.db != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            let sql = "SELECT kind, last_ts, name, sig_type, lat, lon FROM observations WHERE origin = 'production' AND last_ts >= \(from.timeIntervalSince1970) AND last_ts <= \(to.timeIntervalSince1970) AND ((kind = 'ble' AND sig_type <> '' AND conf_level NOT IN ('', 'unknown')) OR kind = 'siren' OR (kind = 'wifi_host' AND sig_type <> '')) ORDER BY last_ts ASC LIMIT \(max(1, limit));"
+            guard let stmt = self.prepare(sql) else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
+            defer { sqlite3_finalize(stmt) }
+            let clock = DateFormatter()
+            clock.locale = Locale(identifier: "en_US_POSIX")
+            clock.dateStyle = .none
+            clock.timeStyle = .medium
+            var lines: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let kind = self.colText(stmt, 0)
+                let when = Date(timeIntervalSince1970: self.colDouble(stmt, 1))
+                let name = self.colText(stmt, 2)
+                let type = self.colText(stmt, 3)
+                let lat = self.colOptDouble(stmt, 4)
+                let lon = self.colOptDouble(stmt, 5)
+                let tag: String
+                if kind == "siren" {
+                    tag = "SIREN"
+                } else if kind == "wifi_host" {
+                    tag = "WIFI " + type
+                } else {
+                    tag = type
+                }
+                var line = "\(clock.string(from: when))  \(tag)  \(name.isEmpty ? "(unnamed)" : name)"
+                if let la = lat, let lo = lon {
+                    line += String(format: "  at %.5f, %.5f", la, lo)
+                }
+                lines.append(line)
+            }
+            DispatchQueue.main.async { completion(lines) }
+        }
+    }
+
     func deleteTestRows(completion: @escaping (Int) -> Void) {
         queue.async { [weak self] in
             guard let self = self, self.db != nil else {
@@ -487,6 +837,7 @@ final class ObservationStore: ObservableObject {
             let before = self.queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'test';")
             if before > 0 {
                 self.exec("DELETE FROM observations WHERE origin = 'test';")
+                AuditLog.write("Test rows removed from history: \(before)")
             }
             self.needsRefresh = true
             self.profilesDirty = true
