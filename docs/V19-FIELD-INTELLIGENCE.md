@@ -245,22 +245,40 @@ from this section.
 
 ## 12. Release record
 
-- Source: commit `7e16acd` (v19 with the interface overhaul and its audit
-  follow-up). CI run `51693051692` on `macos-15` succeeded: the Core logic
-  tests job passed (126 passed, 0 failed in run `51681758675`, the last run
-  with a readable count; the Core test sources did not change since then),
-  unsigned IPA built and uploaded. A docs-only commit on top adds this
-  release record.
-- IPA: 7,724,266 bytes, md5 `3b5aee35fb88fc7e8104b7b43b6c4875`
-  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190). v19 strings (`intelligence.sqlite`, `alert-history.json`,
-  `Reporting center`, `Remove test rows`) and the engine symbols are in the
-  binary.
+- Source: commit `2656512` (v19 with the interface overhaul and the release
+  hardening in section 13). CI run `51699917556` on `macos-15` succeeded:
+  Core logic tests **164 passed, 0 failed** (read from the uploaded
+  `tests.log` artifact; the previous run `51697530961` at `ddfe78c` compiled
+  and ran them as 163 passed, 1 failed, a fixture error in the new scale test
+  that was fixed in `2656512`), unsigned IPA built and uploaded. A docs-only
+  commit on top adds this release record.
+- IPA: 5,676,837 bytes, md5 `d5694052b05a1b6ae621c723434638ea`
+  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190). v19 strings
+  (`intelligence.sqlite`, `alert-history.json`, `Reporting center`,
+  `Remove test rows`, `First–last detection`, `Test row`) and the engine
+  symbols (`sqw_ios_demo`, `sqw_ios_scan_file`) are in the binary.
 - Audit follow-up in `7e16acd`: Watch shows `Waiting` / `Denied` for
   location when there is no fix; the Radar meter line keeps "confidence is a
   heuristic, not a probability" while a siren is detected; the Log ledger
   restores the First-last detection time; each Look chip row scrolls to the
   current pick; the Watch Wi-Fi card, Signals Wi-Fi card and Look wardrobe use
   `InstrumentSection`.
+- Release hardening in `ddfe78c` and `2656512` (section 13): demo test-row
+  isolation, full-file log totals, siren interruption handling, throttled
+  profile rebuilds, background flush, disabled local ATS, iPhone-only device
+  family, test-log capture in CI, 38 new Core checks.
+- Packaging of the final IPA (`2656512`): `Payload/SquachWatch.app` only
+  (8 entries, no path traversal); no `_CodeSignature`, no embedded
+  provisioning profile, no embedded frameworks, extensions or watch app;
+  arm64 executable with minimum iOS 16.0, linked only to system libraries and
+  frameworks (`libsqlite3`, SwiftUI, UIKit, CoreBluetooth, CoreLocation,
+  AVFAudio, Accelerate, Network, Combine); `UIDeviceFamily` [1] (iPhone
+  only); `NSAllowsLocalNetworking` true; Bluetooth, location, microphone and
+  local network usage strings and the 12 Bonjour services present; icon and
+  launch assets present. build.log has zero warning lines from `sim/ios`
+  sources (the 135 warning lines are in shared `src/` firmware files).
+  Sideloadly: unsigned IPA for re-signing with a free Apple ID; no restricted
+  entitlements are used; the build expires after 7 days.
 - Install and live checks: **not done** for v19 or for the interface
   overhaul. The iPhone was not connected over USB or Wi-Fi during the build
   (ping and usbmux found no phone), so the phone still has v18 (`1a423e5`).
@@ -285,9 +303,109 @@ from this section.
   - `db62704` run `51686755346`: success; superseded by the interface overhaul.
   - `53dc9b6` run `51690106234`: success (interface overhaul); superseded
     by the audit follow-up.
-  - `7e16acd` run `51693051692`: success (final build, interface overhaul and
-    audit follow-up).
+  - `7e16acd` run `51693051692`: success (interface overhaul and audit
+    follow-up); superseded by the release hardening.
+  - `ddfe78c` run `51697530961`: Core tests compiled and ran; 163 passed,
+    1 failed (the new scale test compared a FLOCK profile with the AIRTAG
+    sample); fixed in `2656512`. This run was the redispatch after run
+    `51695521238` hit the 15 min queue timeout.
   - Runs `51669802339`, `51674011638`, `51679642563`, `51681758675` (before
-    its start), `51683869406`, `51686747649`, `51690097578` and `51693039542`
-    (duplicate dispatches) were cancelled in the runner queue and dispatched
-    again.
+    its start), `51683869406`, `51686747649`, `51690097578`, `51693039542`,
+    `51695521238` and `51697935851` (duplicate dispatches or 15 min queue
+    timeouts) were cancelled in the runner queue and dispatched again.
+
+## 13. Release readiness audit (December 25, 2026)
+
+Scope: final code audit, regression pass, performance review, storage
+integrity review, permission review and build verification for v19
+(`2656512`). No iPhone was connected during this work, so nothing here was
+run on hardware. Everything below was checked by reading the code, by the
+Core tests on the macOS CI runner, and by inspecting the built IPA.
+
+### Fixed in this pass
+- **Test data in field records.** The Diagnostics demo trigger wrote a
+  firmware CSV row that looked like a real detection. Demo rows now carry
+  the reserved local-use address `02:5A:51:xx:xx:xx` (`sqw_ios_demo` in
+  `sim/ios/Engine/ios_engine.cpp`). The detection parser (now in
+  `Core/DetectionCore.swift` with `TestMarker`) marks those rows. The Log tab
+  hides them and says how many it left out, the file menu and ledger count
+  field rows only, the drive report leaves them out and counts them, legacy
+  import stores them as `origin = test`, and history counts exclude test
+  rows. Demo alerts are logged in alert history as `DEMO`. CSV files are
+  never edited, so demo rows written by builds before `ddfe78c` stay in old
+  CSV files and cannot be told apart from real rows.
+- **Long detection logs.** The Log ledger, filter counts and drive report
+  now use totals over every field row of the open log (records, types,
+  strongest signal, first-last time), not only the newest 250 rows kept for
+  the list.
+- **Siren audio interruptions.** A call, Siri or media services reset no
+  longer leaves a siren event open across the gap: the event closes at the
+  last audio frame, the analysis window is cleared, and a media services
+  reset builds a new audio engine and restarts the listener.
+- **History store performance.** The derived profiles table is rebuilt
+  after import, after test-row removal, on the one-minute heartbeat and at
+  most every 20 s during live capture (it was rebuilt on every 2 s batch).
+  Pending records are flushed when the app goes to the background.
+- **iPhone-only packaging.** The target now sets TARGETED_DEVICE_FAMILY=1
+  (the XcodeGen preset had overridden the project setting, so earlier IPAs
+  listed UIDeviceFamily [1,2] and carried an iPad icon).
+- **Local networking.** Info.plist sets NSAllowsLocalNetworking so the HTTP
+  banner reads on the joined network are not subject to ATS.
+
+### Tests added (Core, macOS runner; 164 pass, 0 fail)
+- demo test-row marker; detection CSV columns, missing columns, CRLF, header
+  row, FAKE accuracy, undated rows, totals and hidden test rows;
+- advert delta counting for repeated adverts, quiet ticks, reappearance and
+  restarted counters;
+- 12,000 records across 1,500 addresses and 8 sessions plus 500 test rows and
+  a Wi-Fi host: profile counts, exact advert totals, test rows excluded,
+  ordering, first/last seen, session counts;
+- missing GPS: correlation reasons and quality label;
+- siren audio gap: frames before a long gap dropped, no detection from one
+  frame after a gap, fresh sweep after a gap detected, reset starts clean;
+- large report export: a 4,000-line report keeps every line in text and JSON;
+- scan session files: interrupted (no end line), live, ended with reason
+  (permission, background), Wi-Fi table, malformed row skipped, empty file.
+
+### Reviewed and found sound
+- SQLite store: WAL, one serial queue, batched upsert in one transaction with
+  rollback and requeue on failure, cumulative counts via MAX, COALESCE for
+  missing fixes, atomic legacy import, profile rebuild inside a transaction.
+- Record files: area-sightings.json and alert-history.json are written
+  atomically; the siren CSV is appended on a serial queue; scan CSV snapshots
+  are written about every 3 s and at the end; CSV logs are never edited or
+  deleted by the app.
+- Permissions: Info.plist has Bluetooth, when-in-use location, microphone and
+  local network usage strings and the Bonjour service list. Bluetooth state
+  changes close the scan session with a reason and restart the scan when
+  power returns; location stops in the background and handles permission
+  changes; the microphone stops when Radar closes or the app backgrounds.
+- Wi-Fi failures: no Wi-Fi interface, empty subnets and /16 masks are handled
+  (scan capped to /24, 254 hosts, 40 s hard cap); no Wi-Fi publishes
+  "Not on Wi-Fi" and writes no rows into the next sweep.
+- Low battery: the battery guard pauses automatic Wi-Fi sweeps at 20% or in
+  Low Power Mode and resumes when charging or when the battery recovers;
+  an unknown battery level is treated as healthy.
+- Repeated adverts: per-device delta counts, 0.4 s publish timer, advert cache
+  keyed on payload bytes, 45 s device expiry.
+- Restarts: history store, area list, alert history and siren log reload from
+  disk; a new scan opens a new session file; an interrupted session stays
+  marked Interrupted.
+
+### Limits that remain (iOS and scope)
+- Nothing was exercised on an iPhone in this pass: no screen, gesture,
+  permission dialog, Sideloadly install, call interruption or low battery
+  event was observed live.
+- iOS stops BLE scanning, location and the Wi-Fi sweep when the app is in the
+  background; the siren listener and spoken alerts run only in the foreground.
+- A scan session cut off by a crash is readable as Interrupted, but its last
+  snapshot can be up to 3 s old; a siren event in progress is saved only when
+  it ends or an interruption closes it.
+- The history store is not pruned automatically, and a scan session keeps one
+  record per unique address for the whole session; very long sessions in
+  dense areas grow memory and storage. Old scan files are removed only by the
+  Delete old scans action.
+- Demo rows written by builds before `ddfe78c` look like real rows in CSV
+  logs; only new demo rows carry the test address.
+- A free Apple ID build expires after 7 days and must be re-signed with
+  Sideloadly.
