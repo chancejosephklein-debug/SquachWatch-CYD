@@ -445,11 +445,11 @@ let lateDate = quietCal.date(from: DateComponents(year: 2026, month: 12, day: 25
 let noonDate = quietCal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 12, minute: 0))!
 check("policy quiet at 11:30 PM", policy.isQuiet(now: lateDate, calendar: quietCal) && !policy.isQuiet(now: noonDate, calendar: quietCal))
 check("policy quiet off switch", !AlertPolicy(quietEnabled: false, quietStartHour: 22, quietEndHour: 7, repeatMinutes: 5).isQuiet(now: lateDate, calendar: quietCal))
-let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-check("repeat allows first alert", AlertPolicy.allowsRepeat(last: nil, now: t0, minutes: 5))
-check("repeat blocks inside window", !AlertPolicy.allowsRepeat(last: t0, now: t0.addingTimeInterval(240), minutes: 5))
-check("repeat allows after window", AlertPolicy.allowsRepeat(last: t0, now: t0.addingTimeInterval(300), minutes: 5))
-check("repeat window off", AlertPolicy.allowsRepeat(last: t0, now: t0.addingTimeInterval(1), minutes: 0))
+let repeatBase = Date(timeIntervalSince1970: 1_800_000_000)
+check("repeat allows first alert", AlertPolicy.allowsRepeat(last: nil, now: repeatBase, minutes: 5))
+check("repeat blocks inside window", !AlertPolicy.allowsRepeat(last: repeatBase, now: repeatBase.addingTimeInterval(240), minutes: 5))
+check("repeat allows after window", AlertPolicy.allowsRepeat(last: repeatBase, now: repeatBase.addingTimeInterval(300), minutes: 5))
+check("repeat window off", AlertPolicy.allowsRepeat(last: repeatBase, now: repeatBase.addingTimeInterval(1), minutes: 0))
 check("hour titles", AlertPolicy.hourTitle(0) == "12 AM" && AlertPolicy.hourTitle(7) == "7 AM" && AlertPolicy.hourTitle(12) == "12 PM" && AlertPolicy.hourTitle(22) == "10 PM")
 check("repeat titles", AlertPolicy.repeatTitle(0) == "Every alert" && AlertPolicy.repeatTitle(5) == "Once per 5 min")
 
@@ -497,8 +497,9 @@ let places = [PlacePoint(id: "1", name: "Home", lat: 39.0, lon: -121.0), PlacePo
 check("nearest place", PlaceMatch.nearest(lat: 39.0005, lon: -121.0, places: places)?.name == "Home")
 check("nearest place far away", PlaceMatch.nearest(lat: 40.0, lon: -121.0, places: places) == nil && PlaceMatch.nearest(lat: 39.0005, lon: -121.0, places: []) == nil)
 check("nearest place picks the closer one", PlaceMatch.nearest(lat: 39.099, lon: -121.0, places: places)?.name == "Work")
-check("freshness text", Freshness.ageText(since: t0, now: t0.addingTimeInterval(2)) == "just now" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(30)) == "30 s ago" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(300)) == "5 min ago" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(7300)) == "2 h ago" && Freshness.ageText(since: t0, now: t0.addingTimeInterval(3 * 86400)) == "3 d ago")
-check("freshness stale check", Freshness.isStale(since: t0, now: t0.addingTimeInterval(120), after: 60) && !Freshness.isStale(since: t0, now: t0.addingTimeInterval(30), after: 60))
+let freshBase = Date(timeIntervalSince1970: 1_800_000_000)
+check("freshness text", Freshness.ageText(since: freshBase, now: freshBase.addingTimeInterval(2)) == "just now" && Freshness.ageText(since: freshBase, now: freshBase.addingTimeInterval(30)) == "30 s ago" && Freshness.ageText(since: freshBase, now: freshBase.addingTimeInterval(300)) == "5 min ago" && Freshness.ageText(since: freshBase, now: freshBase.addingTimeInterval(7300)) == "2 h ago" && Freshness.ageText(since: freshBase, now: freshBase.addingTimeInterval(3 * 86400)) == "3 d ago")
+check("freshness stale check", Freshness.isStale(since: freshBase, now: freshBase.addingTimeInterval(120), after: 60) && !Freshness.isStale(since: freshBase, now: freshBase.addingTimeInterval(30), after: 60))
 
 // WAV clip data.
 let pcm = WavWriter.pcm16Mono(samples: [0, 0.5, -0.5, 1.0, -1.0], sampleRate: 16000)
