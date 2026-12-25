@@ -360,8 +360,9 @@ struct PanelLabel: View {
 }
 
 // One page section: the title row with its icon tile, the panel, and an
-// optional short footnote. Every tab builds its sections with this, so the
-// spacing, titles and notes match from screen to screen.
+// optional short footnote. Radar wraps every section with it, and the Watch
+// Wi-Fi card, the Signals Wi-Fi card and the Look wardrobe use it too; the
+// other tabs keep the same header-panel-note stack.
 struct InstrumentSection<Content: View>: View {
     let icon: String
     let tint: Color

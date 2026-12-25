@@ -152,7 +152,7 @@ struct WatchTab: View {
                 ReadoutStrip(items: [
                     Metric(label: "Bluetooth", value: bleValue, tint: bleTint),
                     Metric(label: "Adverts", value: ble.poweredOn ? ble.adverts.formatted() : "—"),
-                    Metric(label: "Location", value: location.accuracyText),
+                    Metric(label: "Location", value: locationValue, tint: locationTint),
                 ])
                 .padding(.vertical, 12)
                 if expanded {
@@ -188,7 +188,7 @@ struct WatchTab: View {
 
     private var radioLineText: String {
         guard ble.poweredOn else { return ble.stateText }
-        let last = ble.lastAdvertDate.map { "last advert \(WatchTab.clockFormatter.string(from: $0))" } ?? "no advert yet"
+        let last = ble.lastAdvertDate.map { "last \(WatchTab.clockFormatter.string(from: $0))" } ?? "no advert yet"
         return "\(ble.devices.count) groups · \(ble.classifiedCount) classified · \(last)"
     }
 
@@ -255,6 +255,19 @@ struct WatchTab: View {
         case .off: return "Off"
         case .unavailable: return "—"
         }
+    }
+
+    // Location readout: the accuracy when there is a fix, else the reason
+    // there is none (Denied, or Waiting before the first fix).
+    private var locationValue: String {
+        if location.fixAvailable { return location.accuracyText }
+        if location.needsSettings { return "Denied" }
+        return "Waiting"
+    }
+
+    private var locationTint: Color {
+        if location.needsSettings { return Theme.coral }
+        return location.fixAvailable ? Theme.mint : Theme.amber
     }
 
     private var bleTint: Color {

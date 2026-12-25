@@ -13,35 +13,32 @@ struct WatchWifiCard: View {
     @State private var picked: WifiPick?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(
-                icon: "wifi",
-                tint: Theme.sky,
-                title: "Wi-Fi scan · this network",
-                trailing: wifi.devices.isEmpty ? nil : "\(wifi.devices.count)"
-            )
-            Panel {
-                statusRow
-                if !wifi.devices.isEmpty {
-                    RowDivider()
-                    summaryRow
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(glanceDevices.enumerated()), id: \.element.id) { item in
-                            RowDivider()
-                            Button {
-                                picked = WifiPick(device: item.element)
-                            } label: {
-                                WifiDeviceRow(device: item.element, compact: true)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(RowButtonStyle())
-                            .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
-                            .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
+        InstrumentSection(
+            icon: "wifi",
+            tint: Theme.sky,
+            title: "Wi-Fi scan · this network",
+            trailing: wifi.devices.isEmpty ? nil : "\(wifi.devices.count)",
+            note: "Checks only the Wi-Fi network this iPhone is joined to: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring networks."
+        ) {
+            statusRow
+            if !wifi.devices.isEmpty {
+                RowDivider()
+                summaryRow
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(glanceDevices.enumerated()), id: \.element.id) { item in
+                        RowDivider()
+                        Button {
+                            picked = WifiPick(device: item.element)
+                        } label: {
+                            WifiDeviceRow(device: item.element, compact: true)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(RowButtonStyle())
+                        .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
+                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                     }
                 }
             }
-            NoteText("Checks only the Wi-Fi network this iPhone is joined to: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. iPhone does not let apps list neighboring networks.")
         }
         .sheet(item: $picked) { pick in
             // Look the device up again on every redraw so an open card stays

@@ -176,8 +176,10 @@ struct RadarTab: View {
     }
 
     private var sirenMeterLine: String {
-        if siren.detected, !siren.qualityText.isEmpty { return siren.qualityText }
-        if siren.listening { return "A tone in 400–2400 Hz must hold near 1 s and move at least 90 Hz. Confidence is a heuristic score, not a probability." }
+        if siren.detected, !siren.qualityText.isEmpty {
+            return "\(siren.qualityText) · confidence is a heuristic, not a probability"
+        }
+        if siren.listening { return "A tone in 400–2400 Hz must hold near 1 s and move at least 90 Hz. Confidence is a heuristic, not a probability." }
         return "Level, tone, confidence and pattern show here while the microphone listens."
     }
 

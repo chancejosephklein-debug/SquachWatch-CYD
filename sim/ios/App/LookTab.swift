@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 
 // Look tab: the character closet. A live preview of the real firmware CLEAR
 // screen in its bezel, a strip that names the current pick, and one wardrobe
@@ -101,44 +102,43 @@ struct LookTab: View {
     }
 
     // The wardrobe: one panel, one row per pick, each row a sideways strip
-    // of capsule chips so all choices sit one thumb swipe apart.
+    // of capsule chips so all choices sit one thumb swipe apart. Each row
+    // scrolls to the current pick when it appears (the default tuxedo is near
+    // the end of the outfit row).
     private var wardrobePanel: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            SectionHeader(
-                icon: "pawprint.fill",
-                tint: Theme.mint,
-                title: "Wardrobe",
-                trailing: "\(characterName) · \(outfitName)"
-            )
-            Panel {
-                chipRow(
-                    label: "Character",
-                    indexText: characterIndexText,
-                    names: engine.characters,
-                    selected: lookChar
-                ) { lookChar = $0 }
-                RowDivider()
-                chipRow(
-                    label: "Outfit",
-                    indexText: outfitIndexText,
-                    names: engine.outfits,
-                    selected: lookOutfit
-                ) { lookOutfit = $0 }
-                RowDivider()
-                Toggle(isOn: $lookSeasonal) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Holiday overlay")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                        Text("Santa hat and snow, December 1 to 26")
-                            .font(.footnote)
-                            .foregroundColor(Theme.textSecondary)
-                    }
+        InstrumentSection(
+            icon: "pawprint.fill",
+            tint: Theme.mint,
+            title: "Wardrobe",
+            trailing: "\(characterName) · \(outfitName)"
+        ) {
+            chipRow(
+                label: "Character",
+                indexText: characterIndexText,
+                names: engine.characters,
+                selected: lookChar
+            ) { lookChar = $0 }
+            RowDivider()
+            chipRow(
+                label: "Outfit",
+                indexText: outfitIndexText,
+                names: engine.outfits,
+                selected: lookOutfit
+            ) { lookOutfit = $0 }
+            RowDivider()
+            Toggle(isOn: $lookSeasonal) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Holiday overlay")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Text("Santa hat and snow, December 1 to 26")
+                        .font(.footnote)
+                        .foregroundColor(Theme.textSecondary)
                 }
-                .tint(Theme.mint)
-                .padding(.horizontal, Metrics.rowPadding)
-                .padding(.vertical, 11)
             }
+            .tint(Theme.mint)
+            .padding(.horizontal, Metrics.rowPadding)
+            .padding(.vertical, 11)
         }
     }
 
@@ -150,15 +150,21 @@ struct LookTab: View {
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundColor(Theme.textTertiary)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(names.indices, id: \.self) { index in
-                        chip(title: names[index], selected: selected == index) { pick(index) }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(names.indices, id: \.self) { index in
+                            chip(title: names[index], selected: selected == index) { pick(index) }
+                                .id(index)
+                        }
                     }
+                    .padding(.horizontal, 2)
                 }
-                .padding(.horizontal, 2)
+                .accessibilityLabel(label)
+                .onAppear {
+                    DispatchQueue.main.async { proxy.scrollTo(selected, anchor: .center) }
+                }
             }
-            .accessibilityLabel(label)
         }
         .padding(.horizontal, Metrics.rowPadding)
         .padding(.top, 12)

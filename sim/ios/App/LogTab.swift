@@ -189,34 +189,52 @@ struct LogTab: View {
         }
     }
 
-    // The ledger strip: records, types, strongest signal and latest time for
-    // the selected file, in the same readout style as the Watch and Radar
-    // meters.
-    private var logStats: (records: Int, types: Int, strongest: Int, latest: Date?) {
+    // The ledger strip: records, types and strongest signal in the same
+    // readout style as the Watch and Radar meters, with the first and last
+    // detection time on a line under it.
+    private var logStats: (records: Int, types: Int, strongest: Int, first: Date?, last: Date?) {
         let rows = log.entries
         var types = Set<String>()
         var strongest = -127
-        var latest: Date? = nil
+        var first: Date? = nil
+        var last: Date? = nil
         for row in rows {
             types.insert(row.type)
             strongest = max(strongest, row.rssi)
-            if let when = row.when, latest == nil || when > latest! { latest = when }
+            if let when = row.when {
+                if first == nil || when < first! { first = when }
+                if last == nil || when > last! { last = when }
+            }
         }
-        return (rows.count, types.count, strongest, latest)
+        return (rows.count, types.count, strongest, first, last)
     }
 
     private var ledgerStrip: some View {
         let stats = logStats
         let recordsValue = log.isTrimmed ? "\(stats.records) of \(log.rowCount)" : "\(stats.records)"
-        let latestValue = stats.latest.map { DetectionLogStore.clockTime($0) } ?? "—"
         return Panel {
             ReadoutStrip(items: [
                 Metric(label: "Records", value: recordsValue),
                 Metric(label: "Types", value: "\(stats.types)"),
                 Metric(label: "Strongest", value: stats.records > 0 ? "\(stats.strongest) dBm" : "—"),
-                Metric(label: "Latest", value: latestValue),
             ])
             .padding(.vertical, 12)
+            if let first = stats.first, let last = stats.last {
+                RowDivider()
+                HStack(spacing: 8) {
+                    Text("First–last detection")
+                    Spacer(minLength: 6)
+                    Text(first == last
+                        ? DetectionLogStore.clockTime(first)
+                        : "\(DetectionLogStore.clockTime(first))–\(DetectionLogStore.clockTime(last))")
+                }
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundColor(Theme.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, Metrics.rowPadding)
+                .padding(.vertical, 8)
+            }
         }
     }
 

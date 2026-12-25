@@ -567,39 +567,36 @@ struct SignalsTab: View {
     // hosts) and the local network rows (this iPhone's connection and the
     // devices that answer Bonjour).
     private var wifiSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            SectionHeader(
-                icon: "wifi",
-                tint: Theme.sky,
-                title: "Wi-Fi & network",
-                trailing: wifiLan.devices.isEmpty ? nil : "\(wifiLan.devices.count)"
-            )
-            Panel {
-                wifiScanRow
+        InstrumentSection(
+            icon: "wifi",
+            tint: Theme.sky,
+            title: "Wi-Fi & network",
+            trailing: wifiLan.devices.isEmpty ? nil : "\(wifiLan.devices.count)",
+            note: "iPhone does not let apps list neighboring Wi-Fi networks. This checks only the network this iPhone is joined to: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan."
+        ) {
+            wifiScanRow
+            RowDivider()
+            localNetRow
+            if !wifiLan.devices.isEmpty {
                 RowDivider()
-                localNetRow
-                if !wifiLan.devices.isEmpty {
+                wifiSummary
+                ForEach(Array(wifiLan.devices.enumerated()), id: \.element.id) { item in
                     RowDivider()
-                    wifiSummary
-                    ForEach(Array(wifiLan.devices.enumerated()), id: \.element.id) { item in
-                        RowDivider()
-                        Button {
-                            pickedWifi = WifiPick(device: item.element)
-                        } label: {
-                            WifiDeviceRow(device: item.element)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RowButtonStyle())
-                        .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
-                        .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
+                    Button {
+                        pickedWifi = WifiPick(device: item.element)
+                    } label: {
+                        WifiDeviceRow(device: item.element)
+                            .contentShape(Rectangle())
                     }
-                }
-                ForEach(Array(localNet.services.enumerated()), id: \.element.id) { item in
-                    RowDivider()
-                    localServiceRow(item.element)
+                    .buttonStyle(RowButtonStyle())
+                    .accessibilityLabel("\(item.element.name), \(item.element.subtitle). Show all details")
+                    .accessibilityHint("Shows the IP, services, evidence, first and last seen, and why it was flagged.")
                 }
             }
-            NoteText("iPhone does not let apps list neighboring Wi-Fi networks. This checks only the network this iPhone is joined to: the router, devices that answer a UPnP search, and hosts with open web, camera or RTSP ports. It runs with every Squatcher scan.")
+            ForEach(Array(localNet.services.enumerated()), id: \.element.id) { item in
+                RowDivider()
+                localServiceRow(item.element)
+            }
         }
     }
 
