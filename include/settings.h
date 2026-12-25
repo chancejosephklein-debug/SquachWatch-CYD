@@ -770,4 +770,16 @@ namespace Settings {
     enum class Hunt : uint8_t { EYE_STREAK = 0, COUNT };
     uint8_t  huntProgress(Hunt h);
     void     setHuntProgress(Hunt h, uint8_t v);   // writes only on a change
+
+    // Mini-game bests. WHACK-A-TRACKER: most whacks in one 30-second round.
+    // SQUACHY SAYS: longest round repeated (0 = none cleared yet). HUNT:
+    // fastest scored catch in milliseconds, one record for a BLE target and
+    // one for a WiFi target (0 = nothing caught yet). The setters only ever
+    // move a record one way and skip the NVS write when nothing changed.
+    uint16_t whackBest();
+    void     setWhackBest(uint16_t hits);
+    uint8_t  saysBest();
+    void     setSaysBest(uint8_t round);
+    uint32_t huntBestMs(bool wifi);
+    void     setHuntBestMs(bool wifi, uint32_t ms);
 }

@@ -54,6 +54,8 @@ enum class SettingsRow : uint8_t {
     TIME_ZONE,       // on the DESK MODE page: which zone the real clock shows
     BINGO,           // opens the bingo card
     DEX,             // opens the SQUACHY-DEX
+    WHACK,           // opens WHACK-A-TRACKER (not on the small boards)
+    SAYS,            // opens SQUACHY SAYS (not on the small boards)
     DESK_MODE,       // opens the DESK MODE page
     DESK_OPEN,       // on the DESK MODE page: go to the desk
     DESK_BACKGROUND, // on the DESK MODE page: the desk's own scene

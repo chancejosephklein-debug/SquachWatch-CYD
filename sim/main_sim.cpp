@@ -47,6 +47,8 @@
 #include "ui_meshmenu.h"
 #include "ui_bingo.h"
 #include "ui_dex.h"
+#include "ui_whack.h"
+#include "ui_says.h"
 #include "dex.h"
 #include "regulars.h"
 #include "bingo.h"
@@ -296,7 +298,7 @@ static void simLoraPick(uint8_t net) {
 static void usage() {
     fprintf(stderr,
         "usage: squachsim <screen> [out.png] [options]\n"
-        "  screens: clear log alert settings detfilter power diary hunt rawscan watchalert colorcheck boot phone meshmenu meshwarn bingo dex touchcal icons lora\n"
+        "  screens: clear log alert settings detfilter power diary hunt rawscan watchalert colorcheck boot phone meshmenu meshwarn bingo dex whack says touchcal icons lora\n"
         "  lora              the T-Deck's LORA page on a made-up band (sim/lora_sim.cpp), at\n"
         "                    Bluff Creek; render it --size 320x240. --tab 1 opens MESHCORE.\n"
         "                    SQUACHSIM_LORAQUIET=s: no packets for s seconds before the capture\n"
@@ -310,6 +312,12 @@ static void usage() {
         "                    --tap f:x:y taps it, SQUACHSIM_LORATYPE types into an open edit line\n"
         "                    ('|' is Enter), SQUACHSIM_LORAREST=1 says the radios are resting\n"
         "  dex               --pose N opens entry N\'s card (1-17); 0 is the index\n"
+        "  whack             WHACK-A-TRACKER: SQUACHSIM_WHACK_TAPS=1 sweeps the six squares\n"
+        "                    from 0.12 s in and plays the round; SQUACHSIM_WHACK_BEST=n sets\n"
+        "                    the saved best\n"
+        "  says              SQUACHY SAYS: SQUACHSIM_SAYS_START=ms taps pad 0 to start a run;\n"
+        "                    SQUACHSIM_SAYS_CYCLE=1 then keeps tapping pads 0,1,2,3 in turn;\n"
+        "                    SQUACHSIM_SAYS_BEST=n sets the saved best\n"
         "  myalerts          MY ALERTS with three patterns (SQUACHSIM_MYALERTS_EMPTY=1: none)\n"
         "  fieldguide        the CRYPTID FIELD GUIDE, nobody found yet; --pet 7 renders it with\n"
         "                    Mothman found (--pet 7 on clear puts him out; --outfit 20/21 his two)\n"
@@ -918,6 +926,52 @@ int main(int argc, char** argv) {
         else if (screen == "phone")    uiPhoneTick(frame, t, engine);
         else if (screen == "bingo")    uiBingoTick(frame, t, engine);
         else if (screen == "dex")      uiDexTick(frame, t, engine);
+        else if (screen == "whack") {
+            // SQUACHSIM_WHACK_TAPS=1: a finger sweeps the six squares, one
+            // every 130 ms from 120 ms in -- the first tap starts the round,
+            // a tracker under the finger is whacked, and the 30 s bell lands
+            // on the OVER card if --frames runs past it.
+            static uint32_t wBase = 0, wNext = 0;
+            static uint8_t  wk = 0;
+            static bool     wSet = false;
+            if (!wSet) { wSet = true; wBase = t; }
+            if (getenv("SQUACHSIM_WHACK_TAPS") && t - wBase >= 120 && t >= wNext) {
+                int16_t rx[6], ry[6], rw[6], rh[6];
+                const uint8_t n = uiWhackCellRects(frame.width(), frame.height(), rx, ry, rw, rh, 6);
+                if (n) {
+                    const uint8_t i = wk++ % n;
+                    uiWhackHitTest(frame, rx[i] + rw[i] / 2, ry[i] + rh[i] / 2, frame.width(), frame.height());
+                }
+                wNext = t + 130;
+            }
+            uiWhackTick(frame, t, engine, true);
+        }
+        else if (screen == "says") {
+            // SQUACHSIM_SAYS_START=ms taps pad 0 that many ms in (any pad
+            // starts a run). SQUACHSIM_SAYS_CYCLE=1 then taps pads 0,1,2,3
+            // in turn every 150 ms, repeating steps until it guesses wrong.
+            static uint32_t sBase = 0, sNext = 0;
+            static uint8_t  sk = 0;
+            static bool     sSet = false, sStarted = false;
+            if (!sSet) { sSet = true; sBase = t; }
+            const uint32_t rel = t - sBase;
+            const char* st = getenv("SQUACHSIM_SAYS_START");
+            int16_t rx[4], ry[4], rw[4], rh[4];
+            const uint8_t pn = uiSaysPadRects(frame.width(), frame.height(), rx, ry, rw, rh, 4);
+            if (st && pn >= 4) {
+                const uint32_t startAt = (uint32_t)atoi(st);
+                if (!sStarted && rel >= startAt) {
+                    uiSaysHitTest(frame, rx[0] + rw[0] / 2, ry[0] + rh[0] / 2, frame.width(), frame.height());
+                    sStarted = true;
+                }
+                if (getenv("SQUACHSIM_SAYS_CYCLE") && sStarted && rel >= startAt + 400 && t >= sNext) {
+                    const uint8_t i = sk++ % 4;
+                    uiSaysHitTest(frame, rx[i] + rw[i] / 2, ry[i] + rh[i] / 2, frame.width(), frame.height());
+                    sNext = t + 150;
+                }
+            }
+            uiSaysTick(frame, t, engine, true);
+        }
         else if (screen == "outfit")   uiOutfitTick(frame, t, engine);
         else if (screen == "meshmenu") uiMeshMenuTick(frame, t, engine);
         else if (screen == "roster" || screen == "squad") uiSquadTick(frame, t, engine);
@@ -1188,6 +1242,14 @@ int main(int argc, char** argv) {
         for (int8_t r : R) engine.checkWatchBle(tile, r);
         uiWatchAlertInit(frame);
     }
+    else if (screen == "whack") {
+        if (const char* wb = getenv("SQUACHSIM_WHACK_BEST")) Settings::setWhackBest((uint16_t)atoi(wb));
+        uiWhackInit(frame);
+    }
+    else if (screen == "says") {
+        if (const char* sb = getenv("SQUACHSIM_SAYS_BEST")) Settings::setSaysBest((uint8_t)atoi(sb));
+        uiSaysInit(frame);
+    }
     else if (screen == "diagnostics") uiDiagnosticsInit(frame);
     else if (screen == "colorcheck") uiColorCheckInit(frame);
     else if (screen == "icons")      {}
@@ -1428,6 +1490,13 @@ int main(int argc, char** argv) {
         }
     }
     else if (screen == "hunt")       {
+        // SQUACHSIM_HUNT_MS=ms: the hunt has already run that long when the
+        // capture opens, so the scored timer shows a real time on CAUGHT.
+        const uint32_t back = getenv("SQUACHSIM_HUNT_MS") ? (uint32_t)atoi(getenv("SQUACHSIM_HUNT_MS")) : 0;
+        if (const char* hb = getenv("SQUACHSIM_HUNT_BEST")) Settings::setHuntBestMs(false, (uint32_t)atoi(hb));
+        SimClock::nowMs = now - back;
+        uiHuntInit(frame);
+        SimClock::nowMs = now;
         // --pose 1: the target is in your hand, two strong samples in, CAUGHT!
         const uint8_t hm[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
         if (poseIdx == 2) {

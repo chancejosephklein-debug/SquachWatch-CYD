@@ -266,7 +266,9 @@ enum class AppState : uint8_t {
     LORA_TEXT        = 44, // touch editor for the handheld radio pages
 #endif
     SIGNAL           = 45, // SIGNAL MODE: the broadcast as a home screen. See ui_signal.h.
-    CRYPTID_GUIDE    = 43  // CRYPTID FIELD GUIDE, from Settings: Mothman's page. See ui_cryptid_guide.h.
+    CRYPTID_GUIDE    = 43, // CRYPTID FIELD GUIDE, from Settings: Mothman's page. See ui_cryptid_guide.h.
+    WHACK            = 46, // WHACK-A-TRACKER, from Settings' SQUACHY group. See ui_whack.h.
+    SAYS             = 47  // SQUACHY SAYS, from Settings' SQUACHY group. See ui_says.h.
 };
 
 enum class ButtonId : uint8_t {

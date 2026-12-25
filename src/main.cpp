@@ -190,6 +190,8 @@ static void cydGpsTick(uint32_t now);
 #include "bingo.h"
 #include "dex.h"
 #include "ui_dex.h"
+#include "ui_whack.h"
+#include "ui_says.h"
 #include "ui_cryptid_guide.h"
 #include "regulars.h"
 #include "places.h"
@@ -2024,7 +2026,7 @@ struct StickRect { int16_t x, y, w, h; };
 static StickRect s_stickRect[STICK_STOPS_MAX];
 static bool      s_stickRectOn = false;
 static bool stickIsRectScreen() {
-    return state == AppState::BINGO
+    return state == AppState::BINGO || state == AppState::WHACK || state == AppState::SAYS
 #if SQUACH_MESH
         || state == AppState::MESH_COMPOSE || state == AppState::SQUAD || state == AppState::MESH_PHRASE
 #endif
@@ -2033,6 +2035,8 @@ static bool stickIsRectScreen() {
 static uint8_t stickScreenRects(int16_t* rx, int16_t* ry, int16_t* rw, int16_t* rh, uint8_t cap) {
     switch (state) {
         case AppState::BINGO:        return uiBingoStopRects(*canvas, rx, ry, rw, rh, cap);
+        case AppState::WHACK:        return uiWhackStopRects(*canvas, rx, ry, rw, rh, cap);
+        case AppState::SAYS:         return uiSaysStopRects(*canvas, rx, ry, rw, rh, cap);
 #if SQUACH_MESH
         case AppState::MESH_COMPOSE: return uiMeshComposeStopRects(rx, ry, rw, rh, cap);
         case AppState::SQUAD:        return uiSquadStopRects(rx, ry, rw, rh, cap);
@@ -4423,6 +4427,16 @@ static bool stickBackPoint(StickPt& at) {
             if (!uiBingoBackRect(*canvas, x, y, bw, bh)) return false;
             return put(x + bw / 2, y + bh / 2);
         }
+        case AppState::WHACK: {
+            int16_t x, y, bw, bh;
+            if (!uiWhackBackRect(*canvas, x, y, bw, bh)) return false;
+            return put(x + bw / 2, y + bh / 2);
+        }
+        case AppState::SAYS: {
+            int16_t x, y, bw, bh;
+            if (!uiSaysBackRect(*canvas, x, y, bw, bh)) return false;
+            return put(x + bw / 2, y + bh / 2);
+        }
 #if SQUACH_MESH
         case AppState::MESH_COMPOSE: {
             int16_t x, y, bw, bh;
@@ -5035,6 +5049,18 @@ static void enterDex() {
     state = AppState::DEX;
     transitionStart = millis();
     uiDexInit(*canvas);
+}
+
+static void enterWhack() {
+    state = AppState::WHACK;
+    transitionStart = millis();
+    uiWhackInit(*canvas);
+}
+
+static void enterSays() {
+    state = AppState::SAYS;
+    transitionStart = millis();
+    uiSaysInit(*canvas);
 }
 
 static void enterSquadUpdate() {
@@ -11165,6 +11191,28 @@ void loop() {
             }
             break;
         }
+        case AppState::WHACK: {
+            drawTwoBand([&](TFT_eSPI& t, bool advance) { uiWhackTick(t, now, engine, advance); });
+            if (touchJustDown) {
+                lastTouch = now;
+                if (uiWhackHitTest(*canvas, tp.x, tp.y, tft.width(), tft.height()) == WhackTap::BACK) {
+                    if (s_settingsTrip) enterSettings();   // as BINGO: back where it was opened
+                    else                goHome();
+                }
+            }
+            break;
+        }
+        case AppState::SAYS: {
+            drawTwoBand([&](TFT_eSPI& t, bool advance) { uiSaysTick(t, now, engine, advance); });
+            if (touchJustDown) {
+                lastTouch = now;
+                if (uiSaysHitTest(*canvas, tp.x, tp.y, tft.width(), tft.height()) == SaysTap::BACK) {
+                    if (s_settingsTrip) enterSettings();
+                    else                goHome();
+                }
+            }
+            break;
+        }
         case AppState::SYS_PROPS: {
             // A detection still takes the screen. The window can open on a
             // board nobody is watching -- a squad member's hello brings the
@@ -12968,6 +13016,8 @@ void loop() {
                         case SettingsRow::VIEW_DIARY:   enterDiary(); break;
                         case SettingsRow::BINGO:        enterBingo(); break;
                         case SettingsRow::DEX:          enterDex(); break;
+                        case SettingsRow::WHACK:        enterWhack(); break;
+                        case SettingsRow::SAYS:         enterSays(); break;
                         case SettingsRow::CRYPTID_GUIDE:
                             state = AppState::CRYPTID_GUIDE;
                             transitionStart = now;

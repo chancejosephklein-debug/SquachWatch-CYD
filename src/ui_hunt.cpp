@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "privacy.h"
 #include "squachy.h"
+#include "settings.h"
 #include <Arduino.h>
 
 // -100..-30 dBm covers "barely there" to "right next to it" for both
@@ -53,6 +54,14 @@ static const uint32_t CAUGHT_HOLD = 5000;
 static uint32_t s_caughtUntil = 0;
 static bool     s_caughtFired = false;
 
+// Scored hunt: the visit's clock starts in uiHuntInit() (or on the first tick
+// if a screen was opened without it) and stops at the first CAUGHT!. The
+// fastest catch for each kind is saved in Settings::huntBestMs().
+static bool     s_timerArmed = false;
+static bool     s_roundDone  = false;
+static bool     s_newBest    = false;
+static uint32_t s_roundMs    = 0;
+
 void uiHuntInit(TFT_eSPI& t) {
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
     s_lastTrend       = TrendState::NONE;
@@ -63,6 +72,10 @@ void uiHuntInit(TFT_eSPI& t) {
     s_stalledFired    = false;
     s_caughtUntil     = 0;
     s_caughtFired     = false;
+    s_timerArmed      = true;
+    s_roundDone       = false;
+    s_newBest         = false;
+    s_roundMs         = 0;
     Squachy::huntReaction(Squachy::HuntMoment::STARTED);
 }
 
@@ -136,6 +149,7 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     // (#77).
     t.fillRect(0, 0, w, bodyTop, Theme::BG);
     Theme::drawTitleBar(t, ">> HUNT MODE <<");
+    if (!s_timerArmed) { s_timerArmed = true; s_enterMs = now; }
 
     // A phone that went quiet and a new address of its kind that turned up
     // (DetectionEngine::checkHuntSwap): the gauge and Squachy give way to the
@@ -225,7 +239,9 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
 #if defined(SQW_SMALL)
     int textBlockH = 29;   // readout + trend, clear of the buttons
 #else
-    int textBlockH = tiny ? 26 : Theme::large() ? 52 : 36;
+    // Large and regular panels add a third line under the trend: the scored
+    // hunt's clock and the best time for this kind of target.
+    int textBlockH = tiny ? 26 : Theme::large() ? 68 : 50;
 #endif
     int gaugeTop = labelY + t.fontHeight() + 4;
     int gaugeBottom = bodyBottom - textBlockH;
@@ -268,6 +284,15 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
         if (!s_caughtFired) {
             s_caughtFired = true;
             Squachy::huntReaction(Squachy::HuntMoment::HOT);
+        }
+        if (!s_roundDone) {
+            s_roundDone = true;
+            const uint32_t took = now - s_enterMs;
+            s_roundMs = took < 1000 ? 1000 : took;   // a same-tick catch reads 0:01, not 0:00
+            const bool wifi = eng.huntKind() == DetectionEngine::WatchKind::WIFI;
+            const uint32_t prev = Settings::huntBestMs(wifi);
+            s_newBest = prev == 0 || s_roundMs < prev;
+            if (s_newBest) Settings::setHuntBestMs(wifi, s_roundMs);
         }
     } else if (rssiN >= 1 && latestRssi < CAUGHT_DBM - 10 && !uiHuntCaught()) {
         s_caughtFired = false;         // walked off again: the next catch counts
@@ -323,9 +348,28 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     }
     Theme::bodyFontOn(t);
     int tw = t.textWidth(trend);
+    const int trendY = readY + readoutH + (tiny ? 1 : 2);
     t.setTextColor(trendColor, Theme::BG);
-    t.setCursor(colX + (colW - tw) / 2, readY + readoutH + (tiny ? 1 : 2));
+    t.setCursor(colX + (colW - tw) / 2, trendY);
     t.print(trend);
+#if !defined(SQW_SMALL)
+    if (!tiny) {
+        // Scored hunt: the clock runs until the first CAUGHT!, then stops.
+        const bool wifi = eng.huntKind() == DetectionEngine::WatchKind::WIFI;
+        const uint32_t best = Settings::huntBestMs(wifi);
+        const uint32_t took = s_roundDone ? s_roundMs : (uint32_t)(now - s_enterMs);
+        char line[40], tm[12], bm[12];
+        snprintf(tm, sizeof tm, "%u:%02u", (unsigned)(took / 60000), (unsigned)((took / 1000) % 60));
+        if (best) snprintf(bm, sizeof bm, "%u:%02u", (unsigned)(best / 60000), (unsigned)((best / 1000) % 60));
+        const bool fresh = s_roundDone && s_newBest;
+        if (fresh)       snprintf(line, sizeof line, "TIME %s   NEW BEST!", tm);
+        else if (best)   snprintf(line, sizeof line, "TIME %s   BEST %s", tm, bm);
+        else             snprintf(line, sizeof line, "TIME %s   BEST --", tm);
+        t.setTextColor(fresh ? Theme::AMBER : Theme::W95_LIGHT, Theme::BG);
+        t.setCursor(colX + (colW - t.textWidth(line)) / 2, trendY + t.fontHeight() + 2);
+        t.print(line);
+    }
+#endif
     Theme::bodyFontOff(t);
 
     drawButtons(t, w, h, false);

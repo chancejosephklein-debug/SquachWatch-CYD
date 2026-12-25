@@ -153,6 +153,11 @@ static uint8_t     s_brightness = 255;
 static Confidence  s_minConf    = Confidence::LOW_CONF;
 static bool        s_boringMode = false;
 static bool        s_alleyUnlocked = false;   // ALLEY CAT earned (the deja vu cat)
+// Mini-game bests: WHACK-A-TRACKER, SQUACHY SAYS, and the scored HUNT.
+static uint16_t    s_whackBest = 0;           // most whacks in one 30 s round
+static uint8_t     s_saysBest = 0;            // longest round repeated
+static uint32_t    s_huntBestBle = 0;         // fastest catch, BLE target (ms)
+static uint32_t    s_huntBestWifi = 0;        // fastest catch, WiFi target (ms)
 
 // ---- power saver ---------------------------------------------------------
 // Indices into the tables below rather than raw values, so the menu can
@@ -880,6 +885,10 @@ void load() {
     // on like it would for a fresh install.
     s_sqSizeIx = (uint8_t)s_prefs.getUInt("sqsize", 1);
     if (s_sqSizeIx > 2) s_sqSizeIx = 2;
+    s_whackBest    = (uint16_t)s_prefs.getUInt("whackBest", 0);
+    s_saysBest     = s_prefs.getUChar("saysBest", 0);
+    s_huntBestBle  = s_prefs.getUInt("huntBestB", 0);
+    s_huntBestWifi = s_prefs.getUInt("huntBestW", 0);
 
     uint8_t savedCount = (uint8_t)s_prefs.getUInt("typecount", 0);
     if (savedCount && savedCount < (uint8_t)DetectionType::COUNT) {
@@ -1511,6 +1520,28 @@ uint8_t enabledTypeCount() {
         if (s_typeMask & (1u << (uint8_t)catalogueAt(i))) n++;
     }
     return n;
+}
+
+// ---- mini-game bests -----------------------------------------------------
+uint16_t whackBest() { return s_whackBest; }
+void setWhackBest(uint16_t hits) {
+    if (hits <= s_whackBest) return;
+    s_whackBest = hits;
+    s_prefs.putUInt("whackBest", hits);
+}
+uint8_t saysBest() { return s_saysBest; }
+void setSaysBest(uint8_t round) {
+    if (round <= s_saysBest) return;
+    s_saysBest = round;
+    s_prefs.putUChar("saysBest", round);
+}
+uint32_t huntBestMs(bool wifi) { return wifi ? s_huntBestWifi : s_huntBestBle; }
+void setHuntBestMs(bool wifi, uint32_t ms) {
+    if (!ms) return;
+    uint32_t& slot = wifi ? s_huntBestWifi : s_huntBestBle;
+    if (slot && ms >= slot) return;
+    slot = ms;
+    s_prefs.putUInt(wifi ? "huntBestW" : "huntBestB", slot);
 }
 
 }

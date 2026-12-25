@@ -165,6 +165,9 @@ static const SettingsRow ALL_ROWS[] = {
     // what stays here is what he DOES.
     SettingsRow::REPLAY_INTRO, SettingsRow::SHOW_OFF, SettingsRow::VIEW_DIARY,
     SettingsRow::BINGO, SettingsRow::DEX, SettingsRow::CRYPTID_GUIDE,
+#if !defined(SQW_SMALL)   // the arcade rows: 3.5", 2.8" and the wide panels
+    SettingsRow::WHACK, SettingsRow::SAYS,
+#endif
 #if SQUACH_MESH
     SettingsRow::JOURNAL,   // random encounters: who has turned up, and how often they roll
 #endif
@@ -507,6 +510,8 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::VIEW_DIARY:
         case SettingsRow::BINGO:
         case SettingsRow::DEX:
+        case SettingsRow::WHACK:
+        case SettingsRow::SAYS:
         case SettingsRow::CRYPTID_GUIDE:
         case SettingsRow::DESK_MODE:
         case SettingsRow::SHOW_OFF:
@@ -2197,6 +2202,20 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             static char dexVal[12];
             snprintf(dexVal, sizeof dexVal, "%u/%u >", (unsigned)s_dexCaught, (unsigned)Dex::ENTRIES);
             value = dexVal;
+            break;
+        }
+        case SettingsRow::WHACK: {
+            label = "WHACK-A-TRACKER";
+            static char whackVal[16];
+            snprintf(whackVal, sizeof whackVal, "BEST %u >", (unsigned)Settings::whackBest());
+            value = whackVal;
+            break;
+        }
+        case SettingsRow::SAYS: {
+            label = "SQUACHY SAYS";
+            static char saysVal[16];
+            snprintf(saysVal, sizeof saysVal, "BEST %u >", (unsigned)Settings::saysBest());
+            value = saysVal;
             break;
         }
         case SettingsRow::DESK_MODE:

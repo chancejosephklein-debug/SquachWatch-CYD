@@ -62,6 +62,10 @@ already carry what they have seen).
 
 ### 2. HUNT, scored
 
+**Shipped in the Dec 2026 arcade build.** The HUNT screen now times the visit
+until CAUGHT!, shows the clock and the best time for that kind of target
+(BLE or WiFi) under the trend line, and saves a new best in Settings.
+
 The HUNT screen already shows a live signal-strength gauge for one device.
 Turn a hunt into a round: the clock starts when you pick a target, and stops
 when you get within a set strength. It keeps your best time per type.
@@ -74,6 +78,10 @@ good clip — walking around while the bar climbs.
 
 ### 3. WHACK-A-TRACKER
 
+**Shipped in the Dec 2026 arcade build** (Settings > SQUACHY > WHACK-A-TRACKER,
+not on the small boards). 30-second rounds, a 3x2 board, trackers speed up as
+the clock runs down, and the best score is saved.
+
 Trackers pop up around the screen and you tap them before they leave. Uses
 the detection icons that already exist. A round is 30 seconds.
 
@@ -83,6 +91,10 @@ the detection icons that already exist. A round is 30 seconds.
 Squachy can heckle you while you play.
 
 ### 4. SQUACHY SAYS
+
+**Shipped in the Dec 2026 arcade build** (Settings > SQUACHY > SQUACHY SAYS,
+not on the small boards). Four kit pads (AirTag, camera, Flock, drone), a
+sequence that grows to 24 steps, and the best round is saved.
 
 Four corners light in a sequence and you repeat it. Gets longer each round.
 
