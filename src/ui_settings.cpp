@@ -2204,6 +2204,7 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             value = dexVal;
             break;
         }
+#if !defined(SQW_SMALL)   // as ALL_ROWS: these rows are not on the small boards
         case SettingsRow::WHACK: {
             label = "WHACK-A-TRACKER";
             static char whackVal[16];
@@ -2218,6 +2219,7 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             value = saysVal;
             break;
         }
+#endif
         case SettingsRow::DESK_MODE:
             label = "DESK SETTINGS";
             value = ">";

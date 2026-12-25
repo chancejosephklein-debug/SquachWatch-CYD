@@ -12,6 +12,7 @@
 namespace {
 
 const int TOP = 16;
+const int GAP = 6;           // between board squares, in draw and hit test alike
 const uint32_t ROUND_MS = 30000;
 const uint8_t CELLS = 6;     // 3 across, 2 down
 const uint8_t SLOTS = 3;     // how many trackers can be up at once
@@ -33,6 +34,7 @@ uint16_t s_score = 0;
 uint16_t s_bestBefore = 0;   // best when the round started
 bool     s_newBest = false;
 uint32_t s_startedAt = 0;
+uint32_t s_overAt = 0;       // when the bell rang: the card's tap lockout
 uint32_t s_nextSpawn = 0;
 uint32_t s_rng = 1;
 
@@ -54,7 +56,7 @@ void geom(int w, int h, int& gx, int& gy, int& cw, int& ch) {
     const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
     const int top    = TOP + Theme::listHeadingH() + (Theme::large() ? 3 : 0);
     const int bottom = bar.y - 6;
-    const int pad = 6, gap = 6;
+    const int pad = 6, gap = GAP;
     cw = (w - 2 * pad - 2 * gap) / 3;
     ch = (bottom - top - gap) / 2;
     gx = (w - (3 * cw + 2 * gap)) / 2;
@@ -73,8 +75,9 @@ void startRound(uint32_t now) {
     for (uint8_t i = 0; i < SLOTS; i++) s_crit[i].cell = -1;
 }
 
-void finishRound() {
+void finishRound(uint32_t now) {
     s_phase = Phase::OVER;
+    s_overAt = now;
     s_newBest = s_score > s_bestBefore;
     if (s_newBest) Settings::setWhackBest(s_score);
     for (uint8_t i = 0; i < SLOTS; i++) s_crit[i].cell = -1;
@@ -84,7 +87,7 @@ void finishRound() {
 // the 3.5" never rolls the dice twice.
 void step(uint32_t now) {
     if (s_phase != Phase::PLAY) return;
-    if ((uint32_t)(now - s_startedAt) >= ROUND_MS) { finishRound(); return; }
+    if ((uint32_t)(now - s_startedAt) >= ROUND_MS) { finishRound(now); return; }
     for (uint8_t i = 0; i < SLOTS; i++) {
         Critter& c = s_crit[i];
         if (c.cell >= 0 && (int32_t)(now - c.until) >= 0) c.cell = -1;
@@ -120,12 +123,12 @@ void step(uint32_t now) {
 void cardBox(int w, int h, int& px, int& py, int& pw, int& ph) {
     int gx, gy, cw, ch;
     geom(w, h, gx, gy, cw, ch);
-    pw = 3 * cw + 2 * 6 - 16;
+    pw = 3 * cw + 2 * GAP - 16;
     if (pw > w - 16) pw = w - 16;
     ph = Theme::large() ? 138 : 112;
-    const int boardH = 2 * ch + 6;
+    const int boardH = 2 * ch + GAP;
     if (ph > boardH - 8) ph = boardH - 8;
-    px = gx + (3 * cw + 2 * 6 - pw) / 2;
+    px = gx + (3 * cw + 2 * GAP - pw) / 2;
     py = gy + (boardH - ph) / 2;
 }
 
@@ -207,6 +210,7 @@ void uiWhackInit(TFT_eSPI& t) {
     s_bestBefore = Settings::whackBest();
     s_newBest = false;
     s_startedAt = 0;
+    s_overAt = 0;
     s_nextSpawn = 0;
     s_rng = 1;
     for (uint8_t i = 0; i < SLOTS; i++) s_crit[i].cell = -1;
@@ -218,8 +222,8 @@ uint8_t uiWhackCellRects(int screenW, int screenH, int16_t* rx, int16_t* ry, int
     geom(screenW, screenH, gx, gy, cw, ch);
     uint8_t n = 0;
     for (uint8_t i = 0; i < CELLS && n < cap; i++) {
-        rx[n] = (int16_t)(gx + (i % 3) * (cw + 6));
-        ry[n] = (int16_t)(gy + (i / 3) * (ch + 6));
+        rx[n] = (int16_t)(gx + (i % 3) * (cw + GAP));
+        ry[n] = (int16_t)(gy + (i / 3) * (ch + GAP));
         rw[n] = (int16_t)cw;
         rh[n] = (int16_t)ch;
         n++;
@@ -259,8 +263,8 @@ void uiWhackTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
     // The board: six plates. In PLAY a plate carries its tracker; otherwise
     // it stays an empty square behind the card.
     for (uint8_t i = 0; i < CELLS; i++) {
-        const int x = gx + (i % 3) * (cw + 6);
-        const int y = gy + (i / 3) * (ch + 6);
+        const int x = gx + (i % 3) * (cw + GAP);
+        const int y = gy + (i / 3) * (ch + GAP);
         const Critter* c = nullptr;
         if (s_phase == Phase::PLAY)
             for (uint8_t k = 0; k < SLOTS; k++)
@@ -320,6 +324,10 @@ WhackTap uiWhackHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     if (y < TOP + Theme::listHeadingH()) return WhackTap::NONE;
 
     if (s_phase == Phase::READY || s_phase == Phase::OVER) {
+        // A reflex tap as the bell rings must not skip the score card: for a
+        // moment after the bell, OVER takes no board tap (AGAIN and BACK
+        // still work). SQUACHY SAYS does the same on WRONG.
+        if (s_phase == Phase::OVER && (int32_t)(now - s_overAt) < 450) return WhackTap::HANDLED;
         startRound(now);
         return WhackTap::HANDLED;
     }
@@ -329,8 +337,8 @@ WhackTap uiWhackHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
     int gx, gy, cw, ch;
     geom(screenW, screenH, gx, gy, cw, ch);
     for (uint8_t i = 0; i < CELLS; i++) {
-        const int cx = gx + (i % 3) * (cw + 6);
-        const int cy = gy + (i / 3) * (ch + 6);
+        const int cx = gx + (i % 3) * (cw + GAP);
+        const int cy = gy + (i / 3) * (ch + GAP);
         if (x < cx || x >= cx + cw || y < cy || y >= cy + ch) continue;
         for (uint8_t k = 0; k < SLOTS; k++) {
             Critter& c = s_crit[k];

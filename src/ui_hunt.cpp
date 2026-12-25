@@ -54,10 +54,8 @@ static const uint32_t CAUGHT_HOLD = 5000;
 static uint32_t s_caughtUntil = 0;
 static bool     s_caughtFired = false;
 
-// Scored hunt: the visit's clock starts in uiHuntInit() (or on the first tick
-// if a screen was opened without it) and stops at the first CAUGHT!. The
-// fastest catch for each kind is saved in Settings::huntBestMs().
-static bool     s_timerArmed = false;
+// Scored hunt: the visit's clock starts in uiHuntInit() and stops at the first
+// CAUGHT!. The fastest catch for each kind is saved in Settings::huntBestMs().
 static bool     s_roundDone  = false;
 static bool     s_newBest    = false;
 static uint32_t s_roundMs    = 0;
@@ -72,7 +70,6 @@ void uiHuntInit(TFT_eSPI& t) {
     s_stalledFired    = false;
     s_caughtUntil     = 0;
     s_caughtFired     = false;
-    s_timerArmed      = true;
     s_roundDone       = false;
     s_newBest         = false;
     s_roundMs         = 0;
@@ -149,7 +146,6 @@ void uiHuntTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adva
     // (#77).
     t.fillRect(0, 0, w, bodyTop, Theme::BG);
     Theme::drawTitleBar(t, ">> HUNT MODE <<");
-    if (!s_timerArmed) { s_timerArmed = true; s_enterMs = now; }
 
     // A phone that went quiet and a new address of its kind that turned up
     // (DetectionEngine::checkHuntSwap): the gauge and Squachy give way to the

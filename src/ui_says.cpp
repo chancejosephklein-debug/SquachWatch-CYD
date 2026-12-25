@@ -13,6 +13,7 @@
 namespace {
 
 const int TOP = 16;
+const int GAP = 6;                   // between pads, in draw and hit test alike
 const uint8_t PADS = 4;
 const uint8_t MAX_SEQ = 24;          // the board holds a 24-step sequence
 const uint32_t PAD_ON  = 460;        // a lit pad
@@ -63,7 +64,7 @@ void geom(int w, int h, int& gx, int& gy, int& cw, int& ch) {
     const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
     const int top    = TOP + Theme::listHeadingH() + stripH() + (Theme::large() ? 3 : 2);
     const int bottom = bar.y - 6;
-    const int pad = 6, gap = 6;
+    const int pad = 6, gap = GAP;
     cw = (w - 2 * pad - gap) / 2;
     ch = (bottom - top - gap) / 2;
     gx = (w - (2 * cw + gap)) / 2;
@@ -111,8 +112,8 @@ int8_t padAt(int x, int y, int screenW, int screenH) {
     int gx, gy, cw, ch;
     geom(screenW, screenH, gx, gy, cw, ch);
     for (uint8_t i = 0; i < PADS; i++) {
-        const int px = gx + (i % 2) * (cw + 6);
-        const int py = gy + (i / 2) * (ch + 6);
+        const int px = gx + (i % 2) * (cw + GAP);
+        const int py = gy + (i / 2) * (ch + GAP);
         if (x >= px && x < px + cw && y >= py && y < py + ch) return (int8_t)i;
     }
     return -1;
@@ -133,8 +134,8 @@ void drawPads(TFT_eSPI& t, uint32_t now, int gx, int gy, int cw, int ch) {
     }
     const int fh = t.fontHeight();
     for (uint8_t i = 0; i < PADS; i++) {
-        const int x = gx + (i % 2) * (cw + 6);
-        const int y = gy + (i / 2) * (ch + 6);
+        const int x = gx + (i % 2) * (cw + GAP);
+        const int y = gy + (i / 2) * (ch + GAP);
         const uint16_t c = padColor(i);
         const bool on = lit == (int8_t)i;
         const uint16_t fill = on ? (wrong ? Theme::RED : c) : Theme::blend(Theme::BG, c, 36);
@@ -175,8 +176,8 @@ uint8_t uiSaysPadRects(int screenW, int screenH, int16_t* rx, int16_t* ry, int16
     geom(screenW, screenH, gx, gy, cw, ch);
     uint8_t n = 0;
     for (uint8_t i = 0; i < PADS && n < cap; i++) {
-        rx[n] = (int16_t)(gx + (i % 2) * (cw + 6));
-        ry[n] = (int16_t)(gy + (i / 2) * (ch + 6));
+        rx[n] = (int16_t)(gx + (i % 2) * (cw + GAP));
+        ry[n] = (int16_t)(gy + (i / 2) * (ch + GAP));
         rw[n] = (int16_t)cw;
         rh[n] = (int16_t)ch;
         n++;
@@ -260,11 +261,11 @@ SaysTap uiSaysHitTest(TFT_eSPI& t, int x, int y, int screenW, int screenH) {
         return SaysTap::NONE;
     }
     if (y < TOP + Theme::listHeadingH()) return SaysTap::NONE;
-    if (padAt(x, y, screenW, screenH) < 0 && (s_phase == Phase::READY || s_phase == Phase::OVER)) {
+    const int8_t pad = padAt(x, y, screenW, screenH);
+    if (pad < 0 && (s_phase == Phase::READY || s_phase == Phase::OVER)) {
         // Between the pads on READY or OVER: only a pad or AGAIN starts a run.
         return SaysTap::NONE;
     }
-    const int8_t pad = padAt(x, y, screenW, screenH);
 
     if (s_phase == Phase::READY) { startRun(now); return SaysTap::HANDLED; }
     if (s_phase == Phase::OVER) {
