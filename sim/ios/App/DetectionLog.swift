@@ -2,42 +2,9 @@ import Foundation
 import Combine
 import SwiftUI
 
-// One parsed row of a squachwatch-YYYYMMDD.log file. Column order comes from
-// src/sd_row.cpp: when,type,rssi,mac,channel,vendor,name,lat,lon,acc.
-// Every column is kept, so the Log tab's detail card can show the whole row:
-// date and time, address, signal, channel, place, and the raw CSV line.
-struct DetectionEntry: Identifiable, Equatable {
-    let id: Int            // 1-based line number in the log file
-    let when: Date?        // UTC time from the row; nil when the clock was not set
-    let whenRaw: String    // first column exactly as the firmware wrote it
-    let timeText: String   // local HH:MM:SS
-    let type: String
-    let rssi: Int
-    let mac: String
-    let channel: Int
-    let vendor: String
-    let name: String
-    let lat: String
-    let lon: String
-    let accuracy: String   // "±12 m" or ""
-    let raw: String        // the whole CSV line
-
-    // "Apple AirTag" or "Flock" for the detail line. A part that only repeats
-    // the type code (type FLOCK, vendor Flock) is left out.
-    var source: String {
-        [vendor, name]
-            .filter { !$0.isEmpty && $0.caseInsensitiveCompare(type) != .orderedSame }
-            .joined(separator: " ")
-    }
-
-    var detail: String {
-        var parts = ["\(rssi) dBm"]
-        if channel > 0 { parts.append("ch \(channel)") }
-        return parts.joined(separator: " · ")
-    }
-
-    var hasLocation: Bool { !lat.isEmpty && !lon.isEmpty }
-}
+// DetectionEntry, TestMarker and the CSV parser live in
+// Core/DetectionCore.swift so the Core tests compile the same parser as the
+// app.
 
 // One squachwatch-*.log file in Documents/SquachWatch-Logs, as a chip on the
 // Log tab's file bar.
@@ -64,6 +31,15 @@ final class DetectionLogStore: ObservableObject {
     @Published private(set) var dayTitle: String = ""
     @Published private(set) var isTrimmed = false
     @Published private(set) var rowCount = 0
+    // Totals over every field row in the open file (test rows left out), so
+    // the ledger and the drive report stay right when a day holds more rows
+    // than the 250 kept for the list.
+    @Published private(set) var hiddenTestRows = 0
+    @Published private(set) var typeCount = 0
+    @Published private(set) var typeCounts: [String: Int] = [:]
+    @Published private(set) var strongestRssi: Int?
+    @Published private(set) var firstDetection: Date?
+    @Published private(set) var lastDetection: Date?
 
     static let maxRows = 250
 
@@ -72,12 +48,6 @@ final class DetectionLogStore: ObservableObject {
     private var shownSignature = ""
     private var parsed: [String: (signature: String, rows: [DetectionEntry])] = [:]
     private var timer: Timer?
-
-    private static let isoParser: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
 
     private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -173,15 +143,17 @@ final class DetectionLogStore: ObservableObject {
                 rows = hit.rows
             } else {
                 let text = (try? String(contentsOf: item.url, encoding: .utf8)) ?? ""
-                rows = DetectionLogStore.parse(text)
+                rows = DetectionCSV.parse(text)
                 parsed[item.name] = (signature, rows)
             }
+            // The menu count is the field records; demo rows are left out.
+            let fieldRows = rows.reduce(0) { $0 + ($1.isTest ? 0 : 1) }
             list.append(LogFile(
                 url: item.url,
                 name: item.name,
                 dayTitle: DetectionLogStore.dayTitle(for: item.name),
                 chipTitle: DetectionLogStore.chipTitle(for: item.name),
-                rowCount: rows.count,
+                rowCount: fieldRows,
                 signature: signature
             ))
         }
@@ -206,6 +178,12 @@ final class DetectionLogStore: ObservableObject {
                 dayTitle = ""
                 isTrimmed = false
                 rowCount = 0
+                hiddenTestRows = 0
+                typeCount = 0
+                typeCounts = [:]
+                strongestRssi = nil
+                firstDetection = nil
+                lastDetection = nil
                 shownSignature = ""
             }
             return
@@ -213,50 +191,20 @@ final class DetectionLogStore: ObservableObject {
         guard force || chosen.signature != shownSignature || fileURL != chosen.url else { return }
         shownSignature = chosen.signature
         let rows = parsed[chosen.name]?.rows ?? []
-        entries = Array(rows.reversed().prefix(DetectionLogStore.maxRows))
-        rowCount = rows.count
-        isTrimmed = rows.count > DetectionLogStore.maxRows
+        let totals = DetectionCSV.totals(rows)
+        let fieldRows = rows.filter { !$0.isTest }
+        entries = Array(fieldRows.reversed().prefix(DetectionLogStore.maxRows))
+        rowCount = totals.records
+        isTrimmed = totals.records > DetectionLogStore.maxRows
+        hiddenTestRows = totals.hiddenTestRows
+        typeCount = totals.types
+        typeCounts = totals.typeCounts
+        strongestRssi = totals.strongestRssi
+        firstDetection = totals.first
+        lastDetection = totals.last
         fileURL = chosen.url
         fileName = chosen.name
         dayTitle = chosen.dayTitle
-    }
-
-    private static func parse(_ text: String) -> [DetectionEntry] {
-        var rows: [DetectionEntry] = []
-        // Split on any newline (LF or CRLF, which Swift reads as one
-        // Character) and keep empty lines so the row number is the real line
-        // number in the file (the detail card shows it).
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
-        for (offset, rawLine) in lines.enumerated() {
-            let line = String(rawLine)
-            if line.isEmpty { continue }
-            let fields = line
-                .split(separator: ",", omittingEmptySubsequences: false)
-                .map(String.init)
-            guard fields.count >= 7 else { continue }
-            let whenRaw = fields[0]
-            let when = isoParser.date(from: whenRaw)
-            let timeText = when.map { clockFormatter.string(from: $0) } ?? whenRaw
-            let accRaw = fields.count > 9 ? fields[9] : ""
-            let accuracy = !accRaw.isEmpty && accRaw != "FAKE" ? "±\(accRaw) m" : ""
-            rows.append(DetectionEntry(
-                id: offset + 1,
-                when: when,
-                whenRaw: whenRaw,
-                timeText: timeText,
-                type: fields[1],
-                rssi: Int(fields[2]) ?? 0,
-                mac: fields[3],
-                channel: Int(fields[4]) ?? -1,
-                vendor: fields[5],
-                name: fields[6],
-                lat: fields.count > 7 ? fields[7] : "",
-                lon: fields.count > 8 ? fields[8] : "",
-                accuracy: accuracy,
-                raw: line
-            ))
-        }
-        return rows
     }
 
     // "squachwatch-20261223.log" -> 20261223; "squachwatch-nodate.log" -> 0.

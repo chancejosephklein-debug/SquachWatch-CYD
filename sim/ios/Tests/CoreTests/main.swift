@@ -1,8 +1,14 @@
 import Foundation
 
+// ScanLogStore asks the firmware for the path of the scan file being written.
+// The Core tests never run a scan, so this stub answers "no active file".
+@_silgen_name("sqw_ios_scan_file")
+func sqw_ios_scan_file() -> UnsafePointer<CChar>? { nil }
+
 // Core logic tests for Squatcher v19. Compiled with swiftc on the macOS build
-// runner together with the Foundation-only files in sim/ios/App/Core.
-// Every input is synthetic; nothing here touches the phone or the logs.
+// runner together with the Foundation-only files in sim/ios/App/Core and the
+// scan log parser. Every input is synthetic; nothing here touches the phone
+// or the logs.
 
 var passed = 0
 var failed = 0
@@ -294,6 +300,127 @@ let slowDrift = SirenSelfTest.decide(SirenSelfTest.steps(db: -25, tonal: 22) { t
 check("slow drift below 90 Hz is rejected", !slowDrift.active)
 let tooBrief = SirenSelfTest.decide(Array(SirenSelfTest.wail().prefix(12)))
 check("brief tone is rejected", !tooBrief.active)
+
+// MARK: - Release audit: test data, scale, gaps and field-file edge cases
+
+// Diagnostics demo rows carry a reserved local-use address prefix.
+check("test marker matches demo rows", TestMarker.isTestRow(mac: "02:5A:51:00:00:01") && TestMarker.isTestRow(mac: "02:5a:51:aa:bb:cc"))
+check("test marker ignores real addresses", !TestMarker.isTestRow(mac: "02:5A:52:00:00:01") && !TestMarker.isTestRow(mac: "A4:5E:60:AB:CD:EF") && !TestMarker.isTestRow(mac: ""))
+
+// Detection CSV parsing: columns, missing columns, CRLF, FAKE accuracy, test rows, totals.
+let csv = "2026-12-24T08:00:00Z,FLOCK,-62,A4:5E:60:01:02:03,37,Flock-BLE,Flock-AB12,39.10131,-121.60678,8\n"
+    + "2026-12-24T08:00:05Z,AIRTAG,-71,02:5A:51:00:00:01,0,Apple,AirTag,,,\n"
+    + "not-a-time,AXON,-80,AA:BB:CC:DD:EE:FF,0,Axon,,\n"
+    + "2026-12-24T08:01:00Z,AXON,-55,AA:BB:CC:DD:EE:01,0,Axon,BodyCam,39.1,-121.6,FAKE\r\n"
+    + "short,row,only\n"
+    + "\n"
+let detRows = DetectionCSV.parse(csv)
+check("detection csv keeps valid rows and line numbers", detRows.count == 4 && detRows.map { $0.id } == [1, 2, 3, 4], "\(detRows.count)")
+check("detection csv columns", detRows[0].type == "FLOCK" && detRows[0].rssi == -62 && detRows[0].mac == "A4:5E:60:01:02:03" && detRows[0].channel == 37 && detRows[0].vendor == "Flock-BLE" && detRows[0].name == "Flock-AB12" && detRows[0].accuracy == "±8 m" && detRows[0].hasLocation)
+check("detection csv undated row keeps raw time", detRows[2].when == nil && detRows[2].timeText == "not-a-time" && !detRows[2].hasLocation)
+check("detection csv hides FAKE accuracy", detRows[3].accuracy == "" && detRows[3].hasLocation)
+check("detection csv flags demo rows only", detRows[1].isTest && !detRows[0].isTest && !detRows[3].isTest)
+let detTotals = DetectionCSV.totals(detRows)
+check("detection totals leave test rows out", detTotals.records == 3 && detTotals.hiddenTestRows == 1 && detTotals.typeCounts == ["FLOCK": 1, "AXON": 2] && detTotals.strongestRssi == -55, "\(detTotals)")
+check("detection totals span both clock times", detTotals.first != nil && detTotals.last != nil && detTotals.last!.timeIntervalSince(detTotals.first!) == 60)
+let headerOnly = DetectionCSV.parse("when,type,rssi,mac,channel,vendor,name\n")
+check("detection csv skips a header row", headerOnly.isEmpty)
+
+// Repeated Bluetooth advertisements and device reappearance.
+check("advert delta first sight counts all", AdvertCounter.delta(adverts: 3, previousAdverts: nil, sameInstance: false) == 3)
+check("advert delta repeated ticks", AdvertCounter.delta(adverts: 5, previousAdverts: 3, sameInstance: true) == 2 && AdvertCounter.delta(adverts: 9, previousAdverts: 5, sameInstance: true) == 4)
+check("advert delta quiet tick is zero", AdvertCounter.delta(adverts: 9, previousAdverts: 9, sameInstance: true) == 0)
+check("advert delta reappearance counts from one", AdvertCounter.delta(adverts: 1, previousAdverts: 9, sameInstance: false) == 1)
+check("advert delta restarted counter with same instance", AdvertCounter.delta(adverts: 2, previousAdverts: 9, sameInstance: true) == 2)
+check("advert delta negative input clamps", AdvertCounter.delta(adverts: -4, previousAdverts: nil, sameInstance: false) == 0)
+
+// Large historical dataset: 12,000 records across 1,500 addresses and 8 sessions,
+// plus a Wi-Fi host and a burst of test rows that must stay out.
+var bigRecords: [ObservationRecord] = []
+let bigBase = Date(timeIntervalSince1970: 1_790_000_000)
+for session in 0..<8 {
+    for device in 0..<1_500 {
+        let key = String(format: "AA:BB:CC:%02X:%02X", (device >> 8) & 0xFF, device & 0xFF)
+        let start = bigBase.addingTimeInterval(Double(session) * 3600 + Double(device) * 2)
+        bigRecords.append(ObservationRecord(
+            id: "ble:\(key):s\(session)", kind: .ble, source: .bluetooth,
+            firstSeen: start, lastSeen: start.addingTimeInterval(30),
+            count: 1 + ((session + device) % 7), bestRssi: -40 - (device % 50), deviceKey: key, sessionKey: "s\(session)",
+            name: device % 3 == 0 ? "Flock-\(device)" : "", classification: device % 5 == 0 ? strong : nil
+        ))
+    }
+}
+bigRecords.append(ObservationRecord(id: "wifi:1", kind: .wifiHost, source: .wifi, firstSeen: bigBase, lastSeen: bigBase, deviceKey: "10.0.0.7", sessionKey: "20261224"))
+for t in 0..<500 {
+    bigRecords.append(ObservationRecord(id: "test:\(t)", kind: .ble, source: .bluetooth, origin: .test, firstSeen: bigBase, lastSeen: bigBase, count: 99, deviceKey: "tester:demo", sessionKey: "tester", name: "Demo"))
+}
+let bigProfiles = ProfileBuilder.build(from: bigRecords)
+let expectedAdverts = bigRecords.filter { $0.origin == .production }.reduce(0) { $0 + $1.count }
+check("large dataset profiles cover every address", bigProfiles.filter { $0.kind == .ble }.count == 1_500 && bigProfiles.contains { $0.key == "wifi_host:10.0.0.7" }, "\(bigProfiles.count)")
+check("large dataset advert totals are exact", bigProfiles.reduce(0) { $0 + $1.advertCount } == expectedAdverts, "\(bigProfiles.reduce(0) { $0 + $1.advertCount }) vs \(expectedAdverts)")
+check("large dataset excludes test rows", !bigProfiles.contains { $0.key.contains("tester") })
+check("large dataset profile ordering", zip(bigProfiles, bigProfiles.dropFirst()).allSatisfy { pair in pair.0.lastSeen >= pair.1.lastSeen })
+check("large dataset first and last seen", bigProfiles.allSatisfy { $0.firstSeen <= $0.lastSeen && $0.sessionCount >= 1 })
+let flockProfile = bigProfiles.first { $0.key == "ble:AA:BB:CC:00:00" }
+check("large dataset sessions counted per address", flockProfile?.sessionCount == 8 && flockProfile?.observationCount == 8 && flockProfile?.type == "FLOCK", "\(flockProfile?.sessionCount ?? -1) \(flockProfile?.type ?? "nil")")
+
+// Missing GPS fixes: correlation and quality still give useful answers.
+let noFixA = feature(key: "G1", type: "FLOCK", mfg: "0x09C8", services: ["0x180F", "0xFE9F"], name: "Flock-GG", lat: nil, lon: nil)
+let noFixB = feature(key: "G2", type: "FLOCK", mfg: "0x09C8", services: ["0x180F", "0xFE9F"], name: "Flock-GG", lat: nil, lon: nil)
+let noFix = CorrelationEngine.compare(noFixA, noFixB)
+check("missing gps still compares advert evidence", noFix.outcome == .possible && noFix.reasons.contains { $0.contains("Same signature type") } && !noFix.reasons.contains { $0.contains("Positions") }, "\(noFix.outcome) \(noFix.reasons)")
+let qNoFix = QualityAssessor.assess(rssi: -65, acc: nil, count: 4, hasLocation: false)
+check("missing gps lowers quality, not the signal", qNoFix.label == "Fair" && qNoFix.notes == ["No location fix"], "\(qNoFix)")
+
+// Audio gaps: a call or Siri gap must not merge frames across the gap.
+let gapAnalyzer = SirenAnalyzer()
+for frame in SirenSelfTest.wail() where frame.t <= 1.5 { _ = gapAnalyzer.process(frame) }
+let halfway = gapAnalyzer.history.count
+_ = gapAnalyzer.process(SirenFrame(t: 20.0, hz: 700, tonal: 22, db: -25))
+check("analyzer drops frames before a long gap", gapAnalyzer.history.count == 1 && halfway >= 28, "\(gapAnalyzer.history.count) of \(halfway)")
+check("no detection from one frame after a gap", !gapAnalyzer.process(SirenFrame(t: 20.05, hz: 710, tonal: 22, db: -25)).active)
+for frame in SirenSelfTest.wail() {
+    _ = gapAnalyzer.process(SirenFrame(t: 21 + frame.t, hz: frame.hz, tonal: frame.tonal, db: frame.db))
+}
+let afterGap = gapAnalyzer.process(SirenFrame(t: 24.05, hz: 650, tonal: 22, db: -25))
+check("fresh sweep after a gap detects again", afterGap.active && afterGap.pattern == "Wail", "\(afterGap.pattern) \(afterGap.frames)")
+let resetAfterGap = SirenAnalyzer()
+for frame in SirenSelfTest.wail() { _ = resetAfterGap.process(frame) }
+resetAfterGap.reset()
+check("reset after an interruption starts clean", resetAfterGap.history.isEmpty && !resetAfterGap.process(SirenFrame(t: 30.0, hz: 700, tonal: 22, db: -25)).active)
+
+// Exports stay valid at size: a big report keeps every line in text and JSON.
+let bigLines = (0..<4_000).map { "Row \($0): FLOCK -\(40 + $0 % 50) dBm at 39.10\($0 % 100), -121.60\($0 % 100)" }
+let bigDoc = ReportDocument(kind: .weekly, generatedAt: gen, appVersion: AppInfo.version, firmwareVersion: AppInfo.firmware, sections: [ReportDocument.Section(title: "Bluetooth observations", lines: bigLines)], limitations: ReportDocument.standardLimitations)
+let bigText = bigDoc.text()
+check("large report keeps every line", bigText.contains("Row 0:") && bigText.contains("Row 3999:") && bigText.hasSuffix("END OF REPORT\n"))
+if let data = bigDoc.jsonData(), let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let sections = obj["sections"] as? [[String: Any]], let lines = sections.first?["lines"] as? [String] {
+    check("large report json round trip", lines.count == 4_000 && lines.last == bigLines.last && data.count > 100_000, "\(lines.count) lines, \(data.count) bytes")
+} else {
+    check("large report json round trip", false, "JSON did not parse")
+}
+
+// Scan session files: interrupted, live, ended, Wi-Fi table, malformed rows.
+let scanHeader = "first_seen,last_seen,seconds,adverts,best_rssi,last_rssi,category,type,vendor,conf,heading,name,id,hint,kind,connectable,tx,mfg_id,mfg_name,mfg_data,services,service_data,payloads,payload_count,lat,lon,acc,last_lat,last_lon,last_acc\n"
+let scanRow = "2026-12-24T08:00:00Z,2026-12-24T08:00:30Z,30,12,-58,-61,FLOCK,FLOCK,Flock-BLE,HIGH CONF,FLOCK BLE,Flock-AB12,AA:BB:CC:DD:EE:FF,,FLOCK,true,128,0x09C8,,0102,0x180F,,AA;BB,2,39.10131,-121.60678,8,39.10131,-121.60678,8\n"
+let wifiRow = "10.0.0.5,printer,Printer,FLOCK,Flock-Cam,HIGH CONF,FLOCK CAM,,RTSP:554,flock- camera name,2026-12-24T08:00:10Z,2026-12-24T08:00:20Z\n"
+let interruptedText = "# started,2026-12-24T08:00:00Z\n# adverts,12\n" + scanHeader + scanRow + "wifi_address,wifi_name,wifi_kind,wifi_type,wifi_vendor,wifi_conf,wifi_heading,wifi_model,wifi_services,wifi_evidence,wifi_first,wifi_last\n" + wifiRow + "broken,row\n"
+let sURL = URL(fileURLWithPath: "/tmp/scan-x.csv")
+let sMod = Date(timeIntervalSince1970: 1_800_000_000)
+let interrupted = ScanLogStore.parse(interruptedText, url: sURL, name: "scan-x.csv", live: false, modified: sMod)
+check("interrupted scan is marked interrupted", interrupted.isInterrupted && interrupted.stateText == "Interrupted" && interrupted.endReasonText.contains("app closed"))
+check("interrupted scan keeps devices and wifi", interrupted.devices.count == 1 && interrupted.wifi.count == 1 && interrupted.wifi.first?.flagged == true && interrupted.header["started"] == "2026-12-24T08:00:00Z", "\(interrupted.devices.count) \(interrupted.wifi.count)")
+check("scan device columns", interrupted.devices[0].line == 4 && interrupted.devices[0].type == "FLOCK" && interrupted.devices[0].adverts == 12 && interrupted.devices[0].bestRssi == -58 && interrupted.devices[0].connectable && interrupted.devices[0].payloads == ["AA", "BB"] && interrupted.devices[0].lat == "39.10131" && interrupted.wifi[0].address == "10.0.0.5", "\(interrupted.devices[0])")
+check("scan counts", interrupted.adverts == 12 && interrupted.matchedCount == 1 && interrupted.wifiFlaggedCount == 1)
+let liveText = "# started,2026-12-24T09:00:00Z\n" + scanHeader + scanRow
+let liveSession = ScanLogStore.parse(liveText, url: sURL, name: "scan-y.csv", live: true, modified: sMod)
+check("live scan stays live without an end line", liveSession.live && !liveSession.isInterrupted && liveSession.stateText == "Scanning now" && liveSession.ended == nil)
+let endedSession = ScanLogStore.parse(liveText + "# ended,2026-12-24T09:05:00Z\n# end_reason,permission\n", url: sURL, name: "scan-z.csv", live: true, modified: sMod)
+check("ended scan closes with its reason", !endedSession.live && !endedSession.isInterrupted && endedSession.endReason == "permission" && endedSession.stateText == "Bluetooth permission off" && endedSession.durationSeconds == 300, "\(endedSession.stateText) \(endedSession.durationSeconds)")
+let bgSession = ScanLogStore.parse(liveText + "# ended,2026-12-24T09:01:00Z\n# end_reason,background\n", url: sURL, name: "scan-b.csv", live: false, modified: sMod)
+check("background stop keeps its own reason", bgSession.stateText == "App went to background" && bgSession.durationSeconds == 60)
+let emptySession = ScanLogStore.parse("", url: sURL, name: "scan-e.csv", live: false, modified: sMod)
+check("empty scan file is interrupted with no data", emptySession.devices.isEmpty && emptySession.wifi.isEmpty && emptySession.isInterrupted && emptySession.adverts == 0)
 
 // MARK: - Result
 

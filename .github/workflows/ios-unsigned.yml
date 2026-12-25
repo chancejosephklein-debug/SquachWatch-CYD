@@ -20,13 +20,15 @@ jobs:
           mkdir -p /tmp/sqwtests
           xcrun swiftc -O \
             sim/ios/App/Core/ObservationCore.swift \
+            sim/ios/App/Core/DetectionCore.swift \
             sim/ios/App/Core/SirenAnalyzer.swift \
             sim/ios/App/Core/AnalysisCore.swift \
             sim/ios/App/Core/ReportCore.swift \
             sim/ios/App/Core/SignatureCatalog.swift \
+            sim/ios/App/ScanLog.swift \
             sim/ios/Tests/CoreTests/main.swift \
             -o /tmp/sqwtests/coretests
-          /tmp/sqwtests/coretests
+          /tmp/sqwtests/coretests | tee sim/ios/tests.log
       - name: Build unsigned IPA
         working-directory: sim/ios
         run: bash build_unsigned_ipa.sh 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
@@ -35,7 +37,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-build-log
-          path: sim/ios/build.log
+          path: |
+            sim/ios/build.log
+            sim/ios/tests.log
           if-no-files-found: ignore
       - name: Upload IPA
         uses: actions/upload-artifact@v4

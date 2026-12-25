@@ -203,7 +203,8 @@ final class SirenDetector: ObservableObject {
 
     static let barCount = 28
 
-    private let engine = AVAudioEngine()
+    // Replaced after a media services reset, which invalidates the old engine.
+    private var engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "com.squachwatch.siren", qos: .userInitiated)
     private var tapInstalled = false
     private var running = false
@@ -215,6 +216,7 @@ final class SirenDetector: ObservableObject {
     private var mainSession = 0
     private var session = 0
     private var interruptionToken: NSObjectProtocol?
+    private var resetToken: NSObjectProtocol?
 
     // Queue-only state. Tone classification lives in SirenAnalyzer.
     private let analyzer = SirenAnalyzer()
@@ -229,6 +231,8 @@ final class SirenDetector: ObservableObject {
     private var eventStart = Date()
     private var eventPeak = -120.0
     private var lastPublish: TimeInterval = 0
+    // Time (since the reference date) of the newest audio buffer analysed.
+    private var lastFrameTime: TimeInterval = 0
 
     private let fftSize = 2048
     private let log2n: vDSP_Length = 11
@@ -249,10 +253,22 @@ final class SirenDetector: ObservableObject {
         ) { [weak self] note in
             self?.handleInterruption(note)
         }
+        // A media services reset (for example after a system audio crash)
+        // invalidates the audio engine and its tap; build a new one.
+        resetToken = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleMediaReset()
+        }
     }
 
     deinit {
         if let token = interruptionToken {
+            NotificationCenter.default.removeObserver(token)
+        }
+        if let token = resetToken {
             NotificationCenter.default.removeObserver(token)
         }
         if let setup = fftSetup {
@@ -352,16 +368,19 @@ final class SirenDetector: ObservableObject {
     }
 
     // Main thread. A call, FaceTime or Siri interrupts the audio session and
-    // the engine stops. Say so, and try to start again when the interruption
-    // ends.
+    // the engine stops. Close any siren event in progress at the last audio
+    // frame, so the gap never extends its duration, and try to start again
+    // when the interruption ends.
     private func handleInterruption(_ note: Notification) {
         guard listening,
               let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         if type == .began {
             statusText = "Microphone paused by a call or Siri"
+            closeActiveEvent()
             return
         }
+        closeActiveEvent()
         guard listening else { return }
         guard FieldAudio.configure(recording: true) else {
             stop()
@@ -379,6 +398,66 @@ final class SirenDetector: ObservableObject {
             stop()
             statusText = "Microphone stopped. Tap Listen."
         }
+    }
+
+    // Main thread. Closes the siren event in progress because audio stopped
+    // without more frames (an interruption began, or it ended without a
+    // matching start notification). The event ends at the last audio frame.
+    private func closeActiveEvent() {
+        let gen = mainSession
+        queue.async { [weak self] in
+            guard let self = self, self.running, self.session == gen else { return }
+            let event = self.closeActiveEventOnQueue(at: self.lastFrameTime)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.running, self.mainSession == gen else { return }
+                if self.detected { self.detected = false }
+                if !self.pattern.isEmpty { self.pattern = "" }
+                if self.confidence != 0 { self.confidence = 0 }
+                self.qualityText = ""
+                if let event = event { self.onEnded?(event) }
+            }
+        }
+    }
+
+    // Queue only. Ends the firing event at `endTime` and clears the analysis
+    // window, so frames from before and after a gap are never joined.
+    private func closeActiveEventOnQueue(at endTime: TimeInterval) -> SirenEvent? {
+        var event: SirenEvent?
+        if fired {
+            let startedAt = eventStart.timeIntervalSinceReferenceDate
+            let end = max(endTime, startedAt)
+            let fix = fixProvider?()
+            event = SirenEvent(
+                start: eventStart,
+                end: Date(timeIntervalSinceReferenceDate: end),
+                duration: max(0.1, end - startedAt),
+                pattern: activePattern.isEmpty ? "Wail" : activePattern,
+                peakDb: eventPeak,
+                proximity: SirenDetector.proximity(eventPeak),
+                lat: fix?.lat,
+                lon: fix?.lon,
+                acc: fix?.acc
+            )
+        }
+        analyzer.reset()
+        recentDb.removeAll()
+        activeSince = nil
+        activePattern = ""
+        fired = false
+        lastConfidence = 0
+        lastQualityText = ""
+        lastFrameTime = 0
+        return event
+    }
+
+    // Main thread. A media services reset invalidates the audio engine and
+    // its tap. Stop, build a new engine and start again when the listener was
+    // running (permission is checked again).
+    private func handleMediaReset() {
+        guard listening || running else { return }
+        stop()
+        engine = AVAudioEngine()
+        start()
     }
 
     // Stops the microphone and hands the audio session back to other audio.
@@ -481,6 +560,7 @@ final class SirenDetector: ObservableObject {
         let tonal = Double(peakVal / max(mean, 1e-9))
 
         let now = Date().timeIntervalSinceReferenceDate
+        lastFrameTime = now
         recentDb.append((t: now, db: db))
         while let f = recentDb.first, now - f.t > 6 { recentDb.removeFirst() }
 

@@ -585,3 +585,15 @@ enum ProfileBuilder {
         return out.sorted { $0.lastSeen > $1.lastSeen }
     }
 }
+
+// Counts the new adverts of one device since the previous capture tick.
+// `adverts` is the device's count in its current appearance, `previousAdverts`
+// is the count stored at the last tick, and `sameInstance` says the device
+// has the same first-seen time (it has not dropped out and come back).
+enum AdvertCounter {
+    static func delta(adverts: Int, previousAdverts: Int?, sameInstance: Bool) -> Int {
+        let now = max(0, adverts)
+        guard let previous = previousAdverts, sameInstance else { return now }
+        return now >= previous ? now - previous : now
+    }
+}

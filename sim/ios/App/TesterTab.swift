@@ -294,7 +294,7 @@ struct TesterTab: View {
                     color: store.stats.lastError.isEmpty ? Theme.sky : Theme.coral,
                     title: "History store",
                     value: "schema v\(store.stats.schemaVersion) · \(store.stats.databaseBytes / 1024) KB",
-                    detail: "\(store.stats.observations) observations · \(store.stats.bleGroups) BLE groups · \(store.stats.matches) matched · \(store.stats.profiles) profiles · \(store.stats.wifiHosts) Wi-Fi hosts · \(store.stats.sirenEvents) siren events · \(store.stats.testRows) test rows"
+                    detail: "\(store.stats.observations) field observations · \(store.stats.bleGroups) BLE groups · \(store.stats.matches) matched · \(store.stats.profiles) profiles · \(store.stats.wifiHosts) Wi-Fi hosts · \(store.stats.sirenEvents) siren events · \(store.stats.testRows) test rows"
                 )
                 RowDivider()
                 StatusRow(
@@ -310,7 +310,7 @@ struct TesterTab: View {
                             Text("Test data")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.white)
-                            Text(clearedMessage.isEmpty ? "\(store.stats.testRows) row\(store.stats.testRows == 1 ? "" : "s") marked as test data. They are left out of field profiles." : clearedMessage)
+                            Text(clearedMessage.isEmpty ? "\(store.stats.testRows) row\(store.stats.testRows == 1 ? "" : "s") marked as test data. They are left out of field counts, profiles and reports." : clearedMessage)
                                 .font(.footnote)
                                 .foregroundColor(Theme.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -327,7 +327,7 @@ struct TesterTab: View {
                     .padding(.vertical, 10)
                 }
             }
-            NoteText("The history store is a local SQLite file in Application Support. It imports older detection and siren CSV logs once and never edits or deletes them. Test rows are flagged, not mixed into field profiles.")
+            NoteText("The history store is a local SQLite file in Application Support. It imports older detection and siren CSV logs once and never edits or deletes them. Test rows are flagged and kept out of field counts, profiles and reports.")
         }
     }
 
@@ -349,7 +349,7 @@ struct TesterTab: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundColor(.white)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("\(item.element.category.uppercased()) · \(SirenLogStore.clock(item.element.at))\(item.element.acknowledged ? " · ACKNOWLEDGED" : "")")
+                            Text("\(item.element.category.uppercased()) · \(SirenLogStore.clock(item.element.at))\(item.element.demo == true ? " · DEMO" : "")\(item.element.acknowledged ? " · ACKNOWLEDGED" : "")")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundColor(Theme.textTertiary)
                             if !item.element.detail.isEmpty {
@@ -401,7 +401,7 @@ struct TesterTab: View {
                 RowDivider()
                 triggerButton
             }
-            NoteText("Fakes a detection without a nearby device. It writes a firmware log row and vibrates like a real alert, and adds one test row to the history store. Test rows stay out of field profiles and report counts; Remove deletes them.")
+            NoteText("Fakes a detection without a nearby device. It writes a firmware log row marked with the test address 02:5A:51, vibrates like a real alert, and adds one test row to the history store. Test rows stay out of field counts, profiles and reports; the Log tab hides the marked row and notes how many it left out. Remove deletes the history test rows; CSV files are not changed.")
         }
     }
 

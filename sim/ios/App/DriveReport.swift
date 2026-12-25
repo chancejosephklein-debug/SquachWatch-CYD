@@ -121,28 +121,27 @@ enum DriveReportBuilder {
         lines.append("App: Squatcher \(AppInfo.version) (SquatchWatch \(AppInfo.firmware))")
         lines.append("")
 
-        // Detections from the firmware log.
+        // Detections from the firmware log. Totals cover every field row in
+        // the open file; demo test rows are left out and only counted.
         lines.append("DETECTIONS — \(log.dayTitle.isEmpty ? "no log file" : log.dayTitle)")
         let entries = log.entries
-        if entries.isEmpty {
+        if log.rowCount == 0 {
             lines.append("  No detections in this log.")
-        } else {
-            var counts: [String: Int] = [:]
-            var strongest = -127
-            var times: [Date] = []
-            for e in entries {
-                counts[e.type, default: 0] += 1
-                strongest = max(strongest, e.rssi)
-                if let when = e.when { times.append(when) }
+            if log.hiddenTestRows > 0 {
+                lines.append("  Test rows left out: \(log.hiddenTestRows)")
             }
-            let types = counts
+        } else {
+            let types = log.typeCounts
                 .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
                 .map { "\($0.key) \($0.value)" }
                 .joined(separator: ", ")
             lines.append("  Rows: \(log.rowCount)\(log.isTrimmed ? " (newest \(entries.count) shown)" : "")")
-            lines.append("  Types: \(types)")
-            lines.append("  Strongest: \(strongest) dBm")
-            if let low = times.min(), let high = times.max() {
+            if log.hiddenTestRows > 0 {
+                lines.append("  Test rows left out: \(log.hiddenTestRows)")
+            }
+            lines.append("  Types: \(types.isEmpty ? "none" : types)")
+            lines.append("  Strongest: \(log.strongestRssi.map { "\($0) dBm" } ?? "—")")
+            if let low = log.firstDetection, let high = log.lastDetection {
                 lines.append("  Time span: \(DetectionLogStore.clockTime(low))–\(DetectionLogStore.clockTime(high))")
             }
             lines.append("  Rows (newest first):")

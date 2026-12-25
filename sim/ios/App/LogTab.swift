@@ -185,41 +185,27 @@ struct LogTab: View {
             if log.isTrimmed {
                 NoteText("Newest \(DetectionLogStore.maxRows) rows shown.")
             }
+            if log.hiddenTestRows > 0 {
+                NoteText("\(log.hiddenTestRows) test row\(log.hiddenTestRows == 1 ? "" : "s") from the Diagnostics demo are kept out of field records. The CSV file is not changed.")
+            }
             NoteText("Tap a row for every column and the firmware's device page.")
         }
     }
 
     // The ledger strip: records, types and strongest signal in the same
     // readout style as the Watch and Radar meters, with the first and last
-    // detection time on a line under it.
-    private var logStats: (records: Int, types: Int, strongest: Int, first: Date?, last: Date?) {
-        let rows = log.entries
-        var types = Set<String>()
-        var strongest = -127
-        var first: Date? = nil
-        var last: Date? = nil
-        for row in rows {
-            types.insert(row.type)
-            strongest = max(strongest, row.rssi)
-            if let when = row.when {
-                if first == nil || when < first! { first = when }
-                if last == nil || when > last! { last = when }
-            }
-        }
-        return (rows.count, types.count, strongest, first, last)
-    }
-
+    // detection time on a line under it. The numbers cover every field row in
+    // the open file, not only the 250 rows kept for the list.
     private var ledgerStrip: some View {
-        let stats = logStats
-        let recordsValue = log.isTrimmed ? "\(stats.records) of \(log.rowCount)" : "\(stats.records)"
+        let recordsValue = log.isTrimmed ? "\(log.entries.count) of \(log.rowCount)" : "\(log.rowCount)"
         return Panel {
             ReadoutStrip(items: [
                 Metric(label: "Records", value: recordsValue),
-                Metric(label: "Types", value: "\(stats.types)"),
-                Metric(label: "Strongest", value: stats.records > 0 ? "\(stats.strongest) dBm" : "—"),
+                Metric(label: "Types", value: "\(log.typeCount)"),
+                Metric(label: "Strongest", value: log.strongestRssi.map { "\($0) dBm" } ?? "—"),
             ])
             .padding(.vertical, 12)
-            if let first = stats.first, let last = stats.last {
+            if let first = log.firstDetection, let last = log.lastDetection {
                 RowDivider()
                 HStack(spacing: 8) {
                     Text("First–last detection")
@@ -389,6 +375,7 @@ struct LogTab: View {
 
     private var logEmptyMessage: String {
         if log.files.isEmpty { return "Rows appear here as soon as the watch or the Tester writes a log." }
+        if log.hiddenTestRows > 0 { return "Only test rows from the Diagnostics demo are in this log. They are kept out of field records." }
         if log.files.count > 1 { return "Pick another log with the file menu, or wait for the next detection." }
         return "Wait for the next detection."
     }

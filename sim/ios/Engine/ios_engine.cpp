@@ -554,6 +554,10 @@ int sqw_ios_demo(const char* profile, int rssi) {
     static uint16_t serial = 0;
     Detection d;
     simMakeDetection(d, *p, millis(), rssi, serial++);
+    // Demo rows carry a reserved local-use address (02:5A:51:...) so the app
+    // can keep them out of field counts, profiles and reports. The row still
+    // goes to the CSV log as before; no real detection is changed.
+    d.mac[0] = 0x02; d.mac[1] = 0x5A; d.mac[2] = 0x51;
     engine.postBle(d);
     return 1;
 }

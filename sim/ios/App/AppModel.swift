@@ -57,6 +57,9 @@ final class AppModel: ObservableObject {
         let siren = SirenDetector()
         let sirenLog = SirenLogStore()
         alert.siren = siren
+        // The Diagnostics demo trigger marks its alert so it is logged as test
+        // data, not as a field alert.
+        engine.onDemoTrigger = { [weak alert] in alert?.noteDemo() }
         ble.onMatch = { match, device in
             alert.noteMatch(type: match.type, name: device.name, title: match.title, rssi: device.rssi)
         }
@@ -134,6 +137,7 @@ final class AppModel: ObservableObject {
         if phase == .background {
             location.stop()
             area.saveNow()
+            store.flushNow()
             siren.stop()
         } else if phase == .active {
             location.start()
@@ -152,6 +156,7 @@ final class AppModel: ObservableObject {
         location.stop()
         siren.stop()
         monitor.stop()
+        store.flushNow()
     }
 
     // The Wi-Fi scan follows the Bluetooth scan (see WifiLanScanner.sync).

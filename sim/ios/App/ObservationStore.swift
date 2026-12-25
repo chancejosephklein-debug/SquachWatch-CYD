@@ -58,6 +58,10 @@ final class ObservationStore: ObservableObject {
     private var queueError = ""
     private var refreshTicks = 0
     private var needsRefresh = true
+    // Profiles are derived from every observation. Rebuilding them is held
+    // back while live capture keeps writing (see refreshOnQueue).
+    private var profilesDirty = true
+    private var lastProfileRebuild = Date.distantPast
 
     // Live capture state. Main thread only.
     private var liveSession = ""
@@ -156,7 +160,7 @@ final class ObservationStore: ObservableObject {
             self.openAndMigrate()
             self.backfillLegacyIfNeeded()
             self.flushOnQueue()
-            self.refreshOnQueue()
+            self.refreshOnQueue(forceProfiles: true)
             DispatchQueue.main.async {
                 self.ready = true
                 self.lastUpdated = Date()
@@ -167,13 +171,16 @@ final class ObservationStore: ObservableObject {
         source.setEventHandler { [weak self] in
             guard let self = self else { return }
             self.flushOnQueue()
-            // Statistics and profiles scan the whole table. Refresh them when a
-            // batch changed data, and once a minute as a heartbeat so the day
-            // rollover and the database size still update.
+            // Statistics scan the table with indexed queries and run whenever a
+            // batch changed data. The profile rebuild reads every observation
+            // and rewrites the profiles table, so it is throttled inside
+            // refreshOnQueue; a minute heartbeat also covers the day rollover
+            // and the database size.
             self.refreshTicks += 1
-            if self.needsRefresh || self.refreshTicks >= 30 {
+            let heartbeat = self.refreshTicks >= 30
+            if self.needsRefresh || heartbeat {
                 self.refreshTicks = 0
-                self.refreshOnQueue()
+                self.refreshOnQueue(forceProfiles: heartbeat)
             }
         }
         source.resume()
@@ -202,6 +209,15 @@ final class ObservationStore: ObservableObject {
         // and raise AppInfo.dbSchema.
     }
 
+    // Writes any batched records now (called when the app goes to the
+    // background, so a restart loses nothing that was already captured).
+    func flushNow() {
+        guard started else { return }
+        queue.async { [weak self] in
+            self?.flushOnQueue()
+        }
+    }
+
     // MARK: - Capture (main thread)
 
     // Called every two seconds with the live device list. Counts are tracked
@@ -218,12 +234,11 @@ final class ObservationStore: ObservableObject {
         }
         var batch: [ObservationRecord] = []
         for device in devices {
-            let prev = lastAdverts[device.id] ?? 0
             // A device heard again after a 45 s gap comes back as a new
             // BleDevice whose advert count restarts from 1. A new first-seen
             // time marks that case, so all of its new adverts count again.
             let sameInstance = lastFirstSeen[device.id] == device.firstSeen
-            let delta = sameInstance ? (device.adverts >= prev ? device.adverts - prev : device.adverts) : device.adverts
+            let delta = AdvertCounter.delta(adverts: device.adverts, previousAdverts: lastAdverts[device.id], sameInstance: sameInstance)
             lastAdverts[device.id] = device.adverts
             lastFirstSeen[device.id] = device.firstSeen
             // Write only when new adverts arrived since the last tick. Without
@@ -472,8 +487,11 @@ final class ObservationStore: ObservableObject {
             let before = self.queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'test';")
             if before > 0 {
                 self.exec("DELETE FROM observations WHERE origin = 'test';")
-                self.refreshOnQueue()
             }
+            self.needsRefresh = true
+            self.profilesDirty = true
+            self.lastProfileRebuild = Date.distantPast
+            self.refreshOnQueue(forceProfiles: true)
             DispatchQueue.main.async { completion(before) }
         }
     }
@@ -641,6 +659,7 @@ final class ObservationStore: ObservableObject {
         }
         queueError = ""
         needsRefresh = true
+        profilesDirty = true
     }
 
     private func requeue(_ batch: [String: ObservationRecord]) {
@@ -804,13 +823,23 @@ final class ObservationStore: ObservableObject {
         }
     }
 
-    private func refreshOnQueue() {
+    private func refreshOnQueue(forceProfiles: Bool = false) {
         guard db != nil else { return }
         needsRefresh = false
-        rebuildProfilesOnQueue()
+        // Profiles are rebuilt after the import, when test rows are removed,
+        // on the heartbeat, and otherwise at most every 20 s. Live capture
+        // writes a batch every 2 s; rebuilding on every batch would get slow
+        // as the history grows.
+        let nowDate = Date()
+        if profilesDirty && (forceProfiles || nowDate.timeIntervalSince(lastProfileRebuild) >= 20) {
+            rebuildProfilesOnQueue()
+            lastProfileRebuild = nowDate
+            profilesDirty = false
+        }
         var s = StoreStats()
         s.schemaVersion = queryInt("PRAGMA user_version;")
-        s.observations = queryInt("SELECT COUNT(*) FROM observations;")
+        // Field observations only; test rows are counted in testRows.
+        s.observations = queryInt("SELECT COUNT(*) FROM observations WHERE origin = 'production';")
         s.profiles = queryInt("SELECT COUNT(*) FROM profiles;")
         let keyExpr = "CASE WHEN device_key <> '' THEN 'd' || device_key WHEN fingerprint <> '' THEN 'f' || fingerprint ELSE NULL END"
         s.bleGroups = queryInt("SELECT COUNT(DISTINCT \(keyExpr)) FROM observations WHERE kind = 'ble' AND origin = 'production';")
@@ -958,11 +987,15 @@ final class ObservationStore: ObservableObject {
                     factors.append("Row \(offset + 1) of \(name)")
                     let cls = type.isEmpty ? nil : ClassificationScorer.legacy(type: type, vendor: vendor, factors: factors)
                     let hasFix = lat != nil && lon != nil && !(lat == 0 && lon == 0)
+                    // Demo rows written by the Diagnostics trigger carry the
+                    // reserved test address: they are imported as test data,
+                    // never as field records.
+                    let isTest = TestMarker.isTestRow(mac: fields[3])
                     let rec = ObservationRecord(
                         id: "legacy:ble:\(name):\(offset + 1)",
                         kind: .ble,
                         source: .bluetooth,
-                        origin: .production,
+                        origin: isTest ? .test : .production,
                         firstSeen: when,
                         lastSeen: when,
                         count: 1,
@@ -1029,6 +1062,8 @@ final class ObservationStore: ObservableObject {
             setMeta("backfill_v1", "done")
             setMeta("backfill_rows", "\(imported)")
             rebuildProfilesOnQueue()
+            lastProfileRebuild = Date()
+            profilesDirty = false
         } else {
             exec("ROLLBACK;")
         }

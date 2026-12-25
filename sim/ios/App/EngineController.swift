@@ -53,6 +53,9 @@ final class EngineController: NSObject, ObservableObject {
     // Called on the main thread when the firmware screen changes (the field
     // callouts listen for ALERT / WATCH_ALERT here).
     var onScreenChange: ((String) -> Void)?
+    // Called on the main thread just before the Diagnostics demo trigger
+    // posts its fake detection, so its alert is logged as test data.
+    var onDemoTrigger: (() -> Void)?
     private(set) var currentFrame: EngineFrame?
     private let alertFeedback = UINotificationFeedbackGenerator()
     private let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
@@ -229,6 +232,7 @@ final class EngineController: NSObject, ObservableObject {
     }
 
     func trigger(profile: Int, rssi: Int) {
+        onDemoTrigger?()
         _ = sqw_ios_demo(String(profile), Int32(rssi))
         step()
     }

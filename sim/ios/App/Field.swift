@@ -105,6 +105,9 @@ struct AlertRecord: Identifiable, Equatable, Codable {
     let message: String
     let detail: String
     var acknowledged: Bool
+    // Set on alerts raised by the Diagnostics demo trigger. Optional so an
+    // alert history file written by an older build still decodes.
+    var demo: Bool?
 }
 
 // Vibration, spoken callouts and the top banner. The firmware screen opens an
@@ -133,6 +136,7 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var matchText = ""
     private var matchType = ""
     private var matchAt = Date.distantPast
+    private var demoAt = Date.distantPast
 
     override init() {
         super.init()
@@ -147,8 +151,8 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     // MARK: Alert history
 
-    private func log(category: String, priority: Int, message: String, detail: String = "") {
-        let record = AlertRecord(id: UUID(), at: Date(), category: category, priority: priority, message: message, detail: detail, acknowledged: false)
+    private func log(category: String, priority: Int, message: String, detail: String = "", demo: Bool = false) {
+        let record = AlertRecord(id: UUID(), at: Date(), category: category, priority: priority, message: message, detail: detail, acknowledged: false, demo: demo ? true : nil)
         history.insert(record, at: 0)
         if history.count > AlertCenter.historyLimit {
             history.removeLast(history.count - AlertCenter.historyLimit)
@@ -202,6 +206,12 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         UserDefaults.standard.object(forKey: key) as? Bool ?? def
     }
 
+    // Called by EngineController.trigger just before the Diagnostics demo
+    // alert opens, so the alert that follows is logged as test data.
+    func noteDemo() {
+        demoAt = Date()
+    }
+
     // Called by BleManager when a device matches the firmware tables (at most
     // once per device every 2.5 s), so the next alert screen can be spoken.
     func noteMatch(type: String, name: String, title: String, rssi: Int) {
@@ -227,8 +237,15 @@ final class AlertCenter: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         if AlertCenter.bool(FieldKeys.surveillanceOnly, default: false) {
             allowed = fresh && AreaSighting.surveillanceTypes.contains(matchType)
         }
+        let isDemo = Date().timeIntervalSince(demoAt) < 3
         if allowed {
-            log(category: "detection", priority: 2, message: message, detail: "Firmware screen \(state)")
+            log(
+                category: isDemo ? "test" : "detection",
+                priority: 2,
+                message: message,
+                detail: isDemo ? "Diagnostics demo trigger (not a field event)" : "Firmware screen \(state)",
+                demo: isDemo
+            )
         }
         guard allowed, AlertCenter.bool(FieldKeys.speech, default: true) else { return }
         speak(message)

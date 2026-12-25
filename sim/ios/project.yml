@@ -50,6 +50,7 @@ targets:
       - path: App/ObservationStore.swift
       - path: App/ReportCenter.swift
       - path: App/Core/ObservationCore.swift
+      - path: App/Core/DetectionCore.swift
       - path: App/Core/SirenAnalyzer.swift
       - path: App/Core/AnalysisCore.swift
       - path: App/Core/ReportCore.swift
