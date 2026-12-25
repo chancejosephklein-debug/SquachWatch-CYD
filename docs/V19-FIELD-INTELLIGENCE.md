@@ -197,15 +197,19 @@ or working control changed.
 Shared components (`Theme.swift`): `ReadoutStrip` (with `Metric` and
 `StripDivider`) is the one instrument row; `PanelLabel` is the one small caps
 label inside a panel; `InstrumentSection` is one page section (section header,
-panel, optional one-line note). `Readout` labels use the secondary text colour
+panel, optional one-line note). Radar uses it for every section, and the
+Watch Wi-Fi card, the Signals Wi-Fi card and the Look wardrobe use it too;
+the other tabs keep the same header-panel-note stack. `Readout` labels use
+the secondary text colour
 so the small caps stay readable. The tab order in `ContentView` is Watch,
 Radar, Signals, Log, Look (live display, instruments, observations, records,
 character).
 
 - **Watch (command interface)**: brand header, display bezel, Full Screen
   button, then one Field status card. The card starts with three readouts
-  (Bluetooth, adverts, location) and one live radio line (groups, classified,
-  last advert). The expanded rows cover only what the strip does not show:
+  (Bluetooth, adverts, location: the accuracy when there is a fix, else
+  Waiting in amber or Denied in coral) and one live radio line (groups,
+  classified, last advert). The expanded rows cover only what the strip does not show:
   Wi-Fi scan, logging and alerts, battery and storage, free Apple ID signing.
   Compact keeps the strip and the radio line. The Wi-Fi card under it is
   unchanged except for a shorter note.
@@ -217,18 +221,21 @@ character).
   with Scan button, local network row, host summary, Wi-Fi host rows and
   Bonjour devices.
 - **Radar (instrumentation)**: the siren card adds a meter strip (level, tone,
-  heuristic confidence, pattern) and one line that explains it or shows the
-  quality text. Recent events carry a CLASSIFIED TONE badge. Flagged blip rows
+  heuristic confidence, pattern) and one line that shows the quality text or
+  the tone rule, always with the note that confidence is a heuristic and not
+  a probability. Recent events carry a CLASSIFIED TONE badge. Flagged blip rows
   open the device card. Field controls are grouped as Siren sensitivity,
   Alerts and Power. The pre-drive check keeps its rows.
 - **Log (records)**: Detections opens with a ledger strip (records, types,
-  strongest, latest) and a toolbar row with the search field and a file menu
-  that lists every day log. Type chips and the records list follow. The Report
-  screen keeps its sections and adds a Report kind label.
+  strongest) and a First-last detection line with both clock times, then a
+  toolbar row with the search field and a file menu that lists every day log.
+  Type chips and the records list follow. The Report screen keeps its sections
+  and adds a Report kind label.
 - **Look (character)**: live CLEAR preview, a "NOW ON THE WATCH" strip with the
   current character, outfit and holiday state, and one Wardrobe panel with a
   sideways chip row for the character, a sideways chip row for the outfit, and
-  the holiday overlay switch.
+  the holiday overlay switch. Each chip row scrolls to the current pick when
+  it appears, so the default tuxedo at the end of the outfit row is in view.
 
 Notes on every tab were shortened to one limitation line per section. The
 detail sheets (device, log record, Wi-Fi device, scan session, scan device,
@@ -238,14 +245,22 @@ from this section.
 
 ## 12. Release record
 
-- Source: commit `53dc9b6` (v19 with the interface overhaul). CI run `51690106234` on
-  `macos-15` succeeded: Core tests passed (126; count unchanged from run
-  `51681758675`), unsigned IPA built and uploaded. A docs-only commit on top
-  adds this release record.
-- IPA: 7724667 bytes, md5 `d66bddf3f7002f245a97c566b8c537da` (`.live/Squatcher-v19.ipa`), Info.plist
-  19.0 (190). v19 strings (`intelligence.sqlite`, `alert-history.json`,
+- Source: commit `7e16acd` (v19 with the interface overhaul and its audit
+  follow-up). CI run `51693051692` on `macos-15` succeeded: the Core logic
+  tests job passed (126 passed, 0 failed in run `51681758675`, the last run
+  with a readable count; the Core test sources did not change since then),
+  unsigned IPA built and uploaded. A docs-only commit on top adds this
+  release record.
+- IPA: 7,724,266 bytes, md5 `3b5aee35fb88fc7e8104b7b43b6c4875`
+  (`.live/Squatcher-v19.ipa`), Info.plist 19.0 (190). v19 strings (`intelligence.sqlite`, `alert-history.json`,
   `Reporting center`, `Remove test rows`) and the engine symbols are in the
   binary.
+- Audit follow-up in `7e16acd`: Watch shows `Waiting` / `Denied` for
+  location when there is no fix; the Radar meter line keeps "confidence is a
+  heuristic, not a probability" while a siren is detected; the Log ledger
+  restores the First-last detection time; each Look chip row scrolls to the
+  current pick; the Watch Wi-Fi card, Signals Wi-Fi card and Look wardrobe use
+  `InstrumentSection`.
 - Install and live checks: **not done** for v19 or for the interface
   overhaul. The iPhone was not connected over USB or Wi-Fi during the build
   (ping and usbmux found no phone), so the phone still has v18 (`1a423e5`).
@@ -268,7 +283,11 @@ from this section.
   - `24cbdcf` run `51681758675`: success; superseded by the review fixes.
   - `9aad2b1` run `51683886933`: success; superseded by the audit follow-up.
   - `db62704` run `51686755346`: success; superseded by the interface overhaul.
-  - `53dc9b6` run `51690106234`: success (final build, interface overhaul).
+  - `53dc9b6` run `51690106234`: success (interface overhaul); superseded
+    by the audit follow-up.
+  - `7e16acd` run `51693051692`: success (final build, interface overhaul and
+    audit follow-up).
   - Runs `51669802339`, `51674011638`, `51679642563`, `51681758675` (before
-    its start), `51683869406`, `51686747649` and `51690097578` (duplicate
-    dispatches) were cancelled in the runner queue and dispatched again.
+    its start), `51683869406`, `51686747649`, `51690097578` and `51693039542`
+    (duplicate dispatches) were cancelled in the runner queue and dispatched
+    again.
