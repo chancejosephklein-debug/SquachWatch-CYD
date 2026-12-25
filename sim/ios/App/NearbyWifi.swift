@@ -56,6 +56,10 @@ struct NearbyWifiRow: Identifiable, Equatable {
     var flagged: Bool { !type.isEmpty }
 }
 
+struct NearbyWifiError: Error {
+    let message: String
+}
+
 final class NearbyWifiSensor: ObservableObject {
     @Published private(set) var rows: [NearbyWifiRow] = []
     @Published private(set) var status = "No sensor URL set"
@@ -184,7 +188,7 @@ final class NearbyWifiSensor: ObservableObject {
         return raw
     }
 
-    static func fetch(url: URL, completion: @escaping (Result<NearbyWifiPayload, String>) -> Void) {
+    static func fetch(url: URL, completion: @escaping (Result<NearbyWifiPayload, NearbyWifiError>) -> Void) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "GET"
         let config = URLSessionConfiguration.ephemeral
@@ -198,7 +202,7 @@ final class NearbyWifiSensor: ObservableObject {
                   let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let data = data,
                   let payload = try? JSONDecoder().decode(NearbyWifiPayload.self, from: data) else {
-                DispatchQueue.main.async { completion(.failure(error?.localizedDescription ?? "Bad answer")) }
+                DispatchQueue.main.async { completion(.failure(NearbyWifiError(message: error?.localizedDescription ?? "Bad answer"))) }
                 return
             }
             DispatchQueue.main.async { completion(.success(payload)) }
