@@ -416,9 +416,15 @@ enum ZipArchive {
         var central = Data()
         let calendar = Calendar(identifier: .gregorian)
         let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let year = max(1980, min(2107, comps.year ?? 2026))
-        let dosTime = UInt16(((comps.hour ?? 0) << 11) | ((comps.minute ?? 0) << 5) | ((comps.second ?? 0) / 2))
-        let dosDate = UInt16(((year - 1980) << 9) | ((comps.month ?? 1) << 5) | (comps.day ?? 1))
+        let rawYear = comps.year ?? 2026
+        let year = max(1980, min(2107, rawYear))
+        let hour = UInt16(clamping: comps.hour ?? 0)
+        let minute = UInt16(clamping: comps.minute ?? 0)
+        let second = UInt16(clamping: comps.second ?? 0)
+        let dosTime: UInt16 = (hour << 11) | (minute << 5) | (second / 2)
+        let month = UInt16(clamping: comps.month ?? 1)
+        let dayOfMonth = UInt16(clamping: comps.day ?? 1)
+        let dosDate: UInt16 = (UInt16(year - 1980) << 9) | (month << 5) | dayOfMonth
         for entry in entries {
             let nameData = Data(entry.name.utf8)
             let crc = crc32(entry.data)
