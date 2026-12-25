@@ -338,6 +338,7 @@ check("advert delta negative input clamps", AdvertCounter.delta(adverts: -4, pre
 // plus a Wi-Fi host and a burst of test rows that must stay out.
 var bigRecords: [ObservationRecord] = []
 let bigBase = Date(timeIntervalSince1970: 1_790_000_000)
+let flockClass = ClassificationScorer.make(type: "FLOCK", title: "FLOCK BLE", vendor: "Flock-BLE", grade: "HIGH CONF", factors: [])
 for session in 0..<8 {
     for device in 0..<1_500 {
         let key = String(format: "AA:BB:CC:%02X:%02X", (device >> 8) & 0xFF, device & 0xFF)
@@ -346,7 +347,7 @@ for session in 0..<8 {
             id: "ble:\(key):s\(session)", kind: .ble, source: .bluetooth,
             firstSeen: start, lastSeen: start.addingTimeInterval(30),
             count: 1 + ((session + device) % 7), bestRssi: -40 - (device % 50), deviceKey: key, sessionKey: "s\(session)",
-            name: device % 3 == 0 ? "Flock-\(device)" : "", classification: device % 5 == 0 ? strong : nil
+            name: device % 3 == 0 ? "Flock-\(device)" : "", classification: device % 5 == 0 ? flockClass : nil
         ))
     }
 }
@@ -362,7 +363,7 @@ check("large dataset excludes test rows", !bigProfiles.contains { $0.key.contain
 check("large dataset profile ordering", zip(bigProfiles, bigProfiles.dropFirst()).allSatisfy { pair in pair.0.lastSeen >= pair.1.lastSeen })
 check("large dataset first and last seen", bigProfiles.allSatisfy { $0.firstSeen <= $0.lastSeen && $0.sessionCount >= 1 })
 let flockProfile = bigProfiles.first { $0.key == "ble:AA:BB:CC:00:00" }
-check("large dataset sessions counted per address", flockProfile?.sessionCount == 8 && flockProfile?.observationCount == 8 && flockProfile?.type == "FLOCK", "\(flockProfile?.sessionCount ?? -1) \(flockProfile?.type ?? "nil")")
+check("large dataset sessions counted per address", flockProfile?.sessionCount == 8 && flockProfile?.observationCount == 8 && flockProfile?.type == "FLOCK" && flockProfile?.bestLevel == .strong, "\(flockProfile?.sessionCount ?? -1) \(flockProfile?.type ?? "nil")")
 
 // Missing GPS fixes: correlation and quality still give useful answers.
 let noFixA = feature(key: "G1", type: "FLOCK", mfg: "0x09C8", services: ["0x180F", "0xFE9F"], name: "Flock-GG", lat: nil, lon: nil)

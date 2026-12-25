@@ -18,7 +18,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/sqwtests
-          xcrun swiftc -O \
+          # Compiler errors and test output both go to tests.log, uploaded in
+          # the ios-build-log artifact so a failure can be read there.
+          (xcrun swiftc -O \
             sim/ios/App/Core/ObservationCore.swift \
             sim/ios/App/Core/DetectionCore.swift \
             sim/ios/App/Core/SirenAnalyzer.swift \
@@ -27,8 +29,9 @@ jobs:
             sim/ios/App/Core/SignatureCatalog.swift \
             sim/ios/App/ScanLog.swift \
             sim/ios/Tests/CoreTests/main.swift \
-            -o /tmp/sqwtests/coretests
-          /tmp/sqwtests/coretests | tee sim/ios/tests.log
+            -o /tmp/sqwtests/coretests) 2>&1 | tee sim/ios/tests.log
+          echo "" >> sim/ios/tests.log
+          /tmp/sqwtests/coretests 2>&1 | tee -a sim/ios/tests.log
       - name: Build unsigned IPA
         working-directory: sim/ios
         run: bash build_unsigned_ipa.sh 2>&1 | tee build.log; exit ${PIPESTATUS[0]}

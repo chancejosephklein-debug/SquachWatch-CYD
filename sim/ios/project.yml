@@ -162,6 +162,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.squachwatch.iphone
+        # iPhone only. Set on the target as well as the project: the target
+        # preset otherwise defaults to 1,2 and ships an iPad icon and support.
+        TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_NAME: SquachWatch
         INFOPLIST_FILE: App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
