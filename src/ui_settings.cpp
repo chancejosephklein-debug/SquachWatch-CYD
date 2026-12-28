@@ -20,6 +20,7 @@
 #include "bingo.h"
 #include "dex.h"
 #include "field_stats.h"
+#include "radar.h"      // the RADAR row's count
 #include "ui_dex.h"
 #include "ui_clear.h"   // uiClearSampleTile(), for the FONTS preview
 #include "alert_skin.h" // the ALERT CARD page's style names
@@ -111,11 +112,16 @@ static const SettingsRow ALL_ROWS[] = {
     // to ten rows, so the main list carries one row that opens it.
     SettingsRow::WATCH_SETTINGS,
 #endif
-#if defined(STICKS3)
-    // TERMINAL MODE has its own button everywhere else (MODE, bottom right);
-    // the StickS3's is FOB, so its way in stays here.
-    SettingsRow::BORING_MODE,
+    // The main bar's third slot used to cycle MODE: NEWSROOM, then TERMINAL
+    // MODE, then the desk. That slot is RADAR now, so NEWSROOM and TERMINAL
+    // MODE (and the desk, further down) are rows here, at the top where the
+    // thumb that used to press MODE lands. RADAR is listed on every board,
+    // the StickS3 included, whose third slot is still FOB.
+    SettingsRow::RADAR,
+#if !defined(STICKS3) && !defined(SQW_STEPPING_STONE)
+    SettingsRow::NEWSROOM,      // the show's entry; the stepping stone has no show
 #endif
+    SettingsRow::BORING_MODE,
     SettingsRow::CONFIDENCE, SettingsRow::AUTO_QUIET, SettingsRow::QUIET_HOURS,
 #if defined(CROWPANEL7)
     // Beside ALERT FILTER and AUTO SNOOZE because it is about alerts: one
@@ -337,7 +343,8 @@ static const uint8_t SYSTEM_ROWS_N = sizeof(SYSTEM_ROWS) / sizeof(SYSTEM_ROWS[0]
 
 // The DESK SETTINGS page: everything about the desk in one place, so it can
 // grow. How it looks first; then who is on it. (Its OPEN row went when the
-// main screen's MODE button became the way in.)
+// main screen's MODE button became the way in; that slot is RADAR now, and
+// DESK SETTINGS is a row in the main list.)
 static const SettingsRow DESK_ROWS[] = {
     SettingsRow::DESK_BACKGROUND,
     SettingsRow::CLOCK_FONT, SettingsRow::CLOCK_SIZE, SettingsRow::CLOCK_BACKDROP,
@@ -486,6 +493,10 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::FONT_PREVIEW:
             return RowGroupId::FONTS;
         case SettingsRow::BORING_MODE:
+        case SettingsRow::RADAR:
+#if !defined(STICKS3) && !defined(SQW_STEPPING_STONE)
+        case SettingsRow::NEWSROOM:
+#endif
         case SettingsRow::CONFIDENCE:
         case SettingsRow::AUTO_QUIET:
         case SettingsRow::QUIET_HOURS:
@@ -2235,6 +2246,19 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
             value = saysVal;
             break;
         }
+#endif
+        case SettingsRow::RADAR: {
+            label = "RADAR";
+            static char radarVal[16];
+            snprintf(radarVal, sizeof radarVal, "%u CAMS >", (unsigned)Radar::count());
+            value = radarVal;
+            break;
+        }
+#if !defined(STICKS3) && !defined(SQW_STEPPING_STONE)
+        case SettingsRow::NEWSROOM:
+            label = "NEWSROOM";
+            value = ">";
+            break;
 #endif
         case SettingsRow::DESK_MODE:
             label = "DESK SETTINGS";

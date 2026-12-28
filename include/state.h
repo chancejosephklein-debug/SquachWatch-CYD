@@ -269,7 +269,10 @@ enum class AppState : uint8_t {
     CRYPTID_GUIDE    = 43, // CRYPTID FIELD GUIDE, from Settings: Mothman's page. See ui_cryptid_guide.h.
     WHACK            = 46, // WHACK-A-TRACKER, from Settings' SQUACHY group. See ui_whack.h.
     SAYS             = 47, // SQUACHY SAYS, from Settings' SQUACHY group. See ui_says.h.
-    STATS            = 48  // FIELD STATS, from Settings' FIELD STATS row. See ui_stats.h.
+    STATS            = 48, // FIELD STATS, from Settings' FIELD STATS row. See ui_stats.h.
+    RADAR            = 49  // RADAR: live scan for Flock cams and police radios, the
+                           // Flock camera log and its virtual map. The main bar's
+                           // third slot replaces MODE. See ui_radar.h and radar.h.
 };
 
 enum class ButtonId : uint8_t {

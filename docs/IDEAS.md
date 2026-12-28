@@ -238,6 +238,11 @@ who would rather it did not happen.
 
 ## Not games
 
+- **RADAR.** *Shipped: the main bar's `[ RADAR ]` button (it replaced MODE)
+  opens SCAN (live Flock and police targets with band, bars and scope), LOGS
+  (every Flock camera picked up, 12 kept in an NVS blob) and MAP (a virtual
+  range/bearing picture of the logged cameras). NEWSROOM, TERMINAL MODE and
+  the desk moved to Settings rows.*
 - **Detection streaks.** *Shipped as FIELD STATS (Settings > SQUACHY > FIELD
   STATS): today and this week, the running and best streak, the busiest hour,
   the best day, and a chart of today by hour or the last 14 days. A 30-day

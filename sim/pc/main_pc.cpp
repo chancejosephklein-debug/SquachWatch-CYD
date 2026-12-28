@@ -117,6 +117,10 @@ static const char* stateName(AppState s) {
         case AppState::SENSING: return "SENSING";
         case AppState::MY_ALERTS: return "MY_ALERTS";
         case AppState::SIGNAL: return "SIGNAL";
+        case AppState::STATS: return "STATS";
+        case AppState::WHACK: return "WHACK";
+        case AppState::SAYS: return "SAYS";
+        case AppState::RADAR: return "RADAR";
         default: return "?";
     }
 }

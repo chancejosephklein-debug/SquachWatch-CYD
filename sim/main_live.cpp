@@ -98,9 +98,15 @@ static const char* stateName(AppState s) {
         case AppState::SETTINGS: return "SETTINGS";
         case AppState::DIARY: return "DIARY";
         case AppState::CRYPTID_GUIDE: return "CRYPTID_GUIDE";
+        case AppState::BINGO: return "BINGO";
+        case AppState::DEX: return "DEX";
         case AppState::WHACK: return "WHACK";
         case AppState::SAYS: return "SAYS";
         case AppState::STATS: return "STATS";
+        case AppState::RADAR: return "RADAR";
+        case AppState::SIGNAL: return "SIGNAL";
+        case AppState::MY_ALERTS: return "MY_ALERTS";
+        case AppState::SYS_PROPS: return "SYS_PROPS";
         case AppState::OUTFIT: return "OUTFIT";
         case AppState::RAWSCAN: return "RAWSCAN";
         case AppState::WATCH_ALERT: return "WATCH_ALERT";

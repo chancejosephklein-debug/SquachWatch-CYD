@@ -914,7 +914,8 @@ ButtonBarGeom computeButtonBar(int screenW, int screenH) {
     // ~9mm finger-touch-target guidance) — explicitly requested smaller
     // to free up more room above for content. Still tappable, just a
     // tighter target than the original guidance-driven size. Back up a
-    // little (2026-12-20) as MODE gets pressed more: 26, 30 on taller panels.
+    // little (2026-12-20) as the third button gets pressed more (MODE then,
+    // RADAR now): 26, 30 on taller panels.
     g.h = screenH >= 300 ? 30 : 26;
     const int margin = 8, gap = 8;
     g.y = screenH - g.h - 6;
@@ -945,9 +946,11 @@ void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode) {
     drawButton(t, g.x[2], g.y, g.w[2], g.h,
                mode == ButtonBarMode::LOG ? (s_logClearArmed ? "[ SURE? ]" : "[ CLR ]") : "[ FOB ]",
 #else
-    // MODE: the main screen, the desk and TERMINAL MODE in turn (main.cpp).
+    // RADAR: the live scan for Flock cams and police radios, the camera log
+    // and its map (main.cpp). It took this slot over from MODE; NEWSROOM,
+    // TERMINAL MODE and the desk are Settings rows now.
     drawButton(t, g.x[2], g.y, g.w[2], g.h,
-               mode == ButtonBarMode::LOG ? (s_logClearArmed ? "[ SURE? ]" : "[ CLR ]") : "[ MODE ]",
+               mode == ButtonBarMode::LOG ? (s_logClearArmed ? "[ SURE? ]" : "[ CLR ]") : "[ RADAR ]",
 #endif
                highlighted == ButtonId::CLR);
 }

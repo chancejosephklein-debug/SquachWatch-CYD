@@ -50,6 +50,8 @@
 #include "ui_whack.h"
 #include "ui_says.h"
 #include "ui_stats.h"
+#include "ui_radar.h"
+#include "radar.h"
 #include "field_stats.h"
 #include "dex.h"
 #include "regulars.h"
@@ -300,7 +302,7 @@ static void simLoraPick(uint8_t net) {
 static void usage() {
     fprintf(stderr,
         "usage: squachsim <screen> [out.png] [options]\n"
-        "  screens: clear log alert settings detfilter power diary hunt rawscan watchalert colorcheck boot phone meshmenu meshwarn bingo dex stats whack says touchcal icons lora\n"
+        "  screens: clear log alert settings detfilter power diary hunt rawscan watchalert colorcheck boot phone meshmenu meshwarn bingo dex stats radar whack says touchcal icons lora\n"
         "  lora              the T-Deck's LORA page on a made-up band (sim/lora_sim.cpp), at\n"
         "                    Bluff Creek; render it --size 320x240. --tab 1 opens MESHCORE.\n"
         "                    SQUACHSIM_LORAQUIET=s: no packets for s seconds before the capture\n"
@@ -322,6 +324,11 @@ static void usage() {
         "                    SQUACHSIM_SAYS_BEST=n sets the saved best\n"
         "  stats             FIELD STATS: SQUACHSIM_EPOCH=s sets the clock and seeds 14 days\n"
         "                    of history; SQUACHSIM_STATS_VIEW=1 opens on the 14-day chart\n"
+        "  radar             RADAR: live scan seeded with one Flock cam and two police radios,\n"
+        "                    five Flock cams in the log, and their virtual map.\n"
+        "                    SQUACHSIM_RADAR_TAB=0/1/2 picks SCAN / LOGS / MAP;\n"
+        "                    SQUACHSIM_RADAR_SEL=n selects log row n (0 = newest) on the map;\n"
+        "                    SQUACHSIM_RADAR_EMPTY=1 renders the empty log and map\n"
         "  myalerts          MY ALERTS with three patterns (SQUACHSIM_MYALERTS_EMPTY=1: none)\n"
         "  fieldguide        the CRYPTID FIELD GUIDE, nobody found yet; --pet 7 renders it with\n"
         "                    Mothman found (--pet 7 on clear puts him out; --outfit 20/21 his two)\n"
@@ -507,6 +514,7 @@ int main(int argc, char** argv) {
     Clock::begin();
     Regulars::begin();
     FieldStats::begin();
+    Radar::begin();
     // Settings' own cycle* mutators are the only public way in, so walk
     // them to the requested index rather than reaching past the API.
     if (themeIdx >= 0) while ((int)Settings::paletteIndex() != themeIdx % (int)Theme::PALETTE_COUNT) Settings::cyclePalette();
@@ -931,6 +939,7 @@ int main(int argc, char** argv) {
         else if (screen == "phone")    uiPhoneTick(frame, t, engine);
         else if (screen == "bingo")    uiBingoTick(frame, t, engine);
         else if (screen == "stats")    uiStatsTick(frame, t, engine);
+        else if (screen == "radar")    uiRadarTick(frame, t, engine);
         else if (screen == "dex")      uiDexTick(frame, t, engine);
         else if (screen == "whack") {
             // SQUACHSIM_WHACK_TAPS=1: a finger sweeps the six squares, one
@@ -1273,6 +1282,52 @@ int main(int argc, char** argv) {
         }
         uiStatsInit(frame);
         if (getenv("SQUACHSIM_STATS_VIEW")) uiStatsSetView((uint8_t)atoi(getenv("SQUACHSIM_STATS_VIEW")));
+    }
+    else if (screen == "radar") {
+        // RADAR: police radios in the live scan (the seed already has one
+        // active Flock cam), then five Flock cams through the real Radar log
+        // so the log and the virtual map have something to show.
+        if (const char* ep = getenv("SQUACHSIM_EPOCH")) Clock::setEpoch((uint32_t)strtoul(ep, nullptr, 10));
+        {
+            struct Cop { uint8_t mac[6]; DetectionType type; const char* vendor; const char* name; int8_t rssi; uint16_t hits; };
+            static const Cop COPS[] = {
+                { { 0x00, 0x25, 0xDF, 0x40, 0x11, 0x07 }, DetectionType::AXON,  "Axon",     "Axon Body 4",   -55, 2 },
+                { { 0xD4, 0x11, 0xD6, 0x71, 0x08, 0x2C }, DetectionType::RAVEN, "ShotSpotter", "ShotSpotter", -74, 1 },
+            };
+            for (const Cop& c : COPS) {
+                Detection d{};
+                memcpy(d.mac, c.mac, 6);
+                d.rssi = c.rssi; d.channel = 6; d.type = c.type;
+                d.conf = confidenceFor(c.type);
+                d.vendor = c.vendor;
+                snprintf(d.name, sizeof d.name, "%s", c.name);
+                d.firstSeen = now - 20000; d.lastSeen = now - 500;
+                d.hits = c.hits; d.active = true;
+                d.prevRssi = (int8_t)(c.rssi - 5);
+                engine.postBle(d);
+            }
+        }
+        Radar::reset();
+        {
+            struct Cam { uint8_t mac[6]; const char* label; int8_t rssi; uint8_t hits; };
+            static const Cam CAMS[] = {
+                { { 0xB4, 0x1E, 0x52, 0x4F, 0x2A, 0x9C }, "Flock-MA-L",  -51, 4 },
+                { { 0xF4, 0x8C, 0x50, 0x1A, 0x77, 0x3B }, "Flock-Setup", -63, 2 },
+                { { 0x9C, 0x2F, 0x9D, 0x33, 0x10, 0xE4 }, "Flock-AB",    -77, 7 },
+                { { 0x00, 0x0C, 0x29, 0x5E, 0x3D, 0xA1 }, "Flock-MA-L",  -85, 1 },
+                { { 0xD4, 0x11, 0xD6, 0x02, 0x8B, 0x60 }, "Flock-Setup", -58, 3 },
+            };
+            for (uint8_t i = 0; i < 5; i++) {
+                // Oldest first, so the last one noted is the newest pickup.
+                const uint32_t when = now + 4000u + (uint32_t)i * 1800u;
+                for (uint8_t h = 0; h < CAMS[i].hits; h++)
+                    Radar::note(CAMS[i].mac, CAMS[i].rssi, 2, 6, CAMS[i].label, when, true);
+            }
+        }
+        uiRadarInit(frame);
+        if (const char* tb = getenv("SQUACHSIM_RADAR_TAB")) uiRadarSetTab((uint8_t)atoi(tb));
+        if (const char* sl = getenv("SQUACHSIM_RADAR_SEL")) uiRadarSelect((uint8_t)atoi(sl));
+        if (getenv("SQUACHSIM_RADAR_EMPTY")) Radar::reset();
     }
     else if (screen == "whack") {
         if (const char* wb = getenv("SQUACHSIM_WHACK_BEST")) Settings::setWhackBest((uint16_t)atoi(wb));

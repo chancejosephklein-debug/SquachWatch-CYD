@@ -58,6 +58,8 @@ enum class SettingsRow : uint8_t {
     FIELD_STATS,     // opens FIELD STATS (not on the small boards)
     WHACK,           // opens WHACK-A-TRACKER (not on the small boards)
     SAYS,            // opens SQUACHY SAYS (not on the small boards)
+    RADAR,           // opens RADAR: live scan, Flock camera log and map
+    NEWSROOM,        // opens the show; no longer a step on the main bar (not on the StickS3)
     DESK_MODE,       // opens the DESK MODE page
     DESK_OPEN,       // on the DESK MODE page: go to the desk
     DESK_BACKGROUND, // on the DESK MODE page: the desk's own scene

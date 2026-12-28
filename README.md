@@ -35,8 +35,11 @@ the glitchy SquachWatch wordmark.
        alt="The same board in its three modes: Squachy on the main screen, the desk clock, and TERMINAL MODE's dashboard of windows">
 </p>
 
-The **MODE** button, bottom right, steps through four ways of using the same
-detector. Detection never changes between them; only the screen does.
+SquachWatch uses the same detector four ways. Detection never changes
+between them; only the screen does. The main bar's third button is
+**RADAR** now ([below](#radar)); the other three ways are rows at the top of
+Settings (the gear icon opens it): **NEWSROOM**, **TERMINAL MODE** and
+**DESK SETTINGS**.
 
 - **Normal.** Squachy, the counters, the backgrounds and the pets. The fun one.
 - **NEWSROOM.** The detection log as a late-night newscast: every device in
@@ -55,11 +58,11 @@ detector. Detection never changes between them; only the screen does.
 - **Desk.** A big clock with Squachy under it, a focus timer, and a small card
   when something turns up. Made to sit on a desk all day.
 
-From the main screen MODE opens NEWSROOM; the MODE chip on the show goes to
-TERMINAL MODE; MODE there opens the desk; MODE on the desk brings Squachy
-back. (On the StickS3 that button is FOB, its
-keychain mode, so TERMINAL MODE is a row in its Settings instead, and NEWSROOM
-is not on it.)
+**Settings** lists RADAR, NEWSROOM and TERMINAL MODE at the top, and DESK
+SETTINGS further down (its own page has OPEN DESK). The MODE chip on the
+show brings Squachy back, and so does the desk's own MODE button. (On the
+StickS3 the main bar's third button is FOB, its keychain mode: RADAR and
+TERMINAL MODE are Settings rows, and NEWSROOM is not on it.)
 
 ## What it detects
 
@@ -319,8 +322,10 @@ none of the saved networks is in range. REMOVE takes one off the list.
      The WiFi sweep only listens; it sends nothing.
    - **`[ LOG ]`** — open the detection log, each device once. It survives
      a restart: about 1,800 sightings are kept in flash.
-   - **`[ MODE ]`** — the next mode: the desk clock, then TERMINAL MODE,
-     then NEWSROOM, then back to Squachy (see [Four modes](#four-modes-squachy-the-desk-the-data-or-the-news)).
+   - **`[ RADAR ]`** — the radar detector: watches for Flock cameras and
+     police radios, keeps a log of every Flock camera it picks up, and maps
+     them (see [RADAR](#radar)). NEWSROOM and TERMINAL MODE moved to the top
+     of Settings, and the desk clock to DESK SETTINGS.
    - On the LOG screen the third button is **`[ CLR ]`** — wipe the log and return.
 
    A tap near the left or right edge of the main screen changes the
@@ -395,6 +400,40 @@ happening: IMPORTANT (idle chatter off; he still speaks for a catch, a
 message, a newer release and the daily hello), LESS, NORMAL or MORE. The
 set pieces two Squachys act out follow the same setting.
 
+### RADAR
+
+**`[ RADAR ]`**, the third button on the main bar (it used to be MODE),
+opens the radar detector. It watches for two things: **Flock cameras**
+(`FLOCK`) and police radios (`AXON` body cameras, `ALPR` plate readers,
+`RAVEN` / ShotSpotter). Three tabs sit along the bottom:
+
+- **SCAN**. The live picture: how many Flock cameras and police radios are in
+  range, a status band naming the strongest one and its band (WEAK, SIGNAL,
+  CLOSE, NEAR, HERE), a five-bar strength meter and a sweeping scope with a
+  blip per target, cyan for Flock and red for police. Blips nearer the
+  middle are stronger signals. Under the scope sit the strongest target's
+  name, signal in dBm, estimated range and whether it is getting CLOSER,
+  FARTHER or holding STEADY. ALL CLEAR when neither is around.
+- **LOGS**. Every Flock camera the board has picked up, newest first: its
+  label, the strongest signal heard from it, how many times it has been
+  picked up, and when it was last seen. Twelve cameras are kept; a
+  thirteenth drops the oldest. Tap a row to open that camera on the map.
+  **CLEAR** arms on the first tap and wipes the log on the second. The log
+  lives in flash and survives a restart; RADAR keeps logging Flock cameras
+  in the background while other screens are up.
+- **MAP**. A virtual map of the logged cameras: YOU in the middle, range
+  rings at 20, 40 and 60 metres, and a numbered pin for each camera. Its
+  distance from YOU comes from the strongest signal ever heard from it (about
+  1 m at -40 dBm, rising about 1.6x every 5 dB); its bearing is a fixed
+  direction hashed from the camera's MAC address, so a camera always sits in
+  the same place on the map. It is a picture, not a compass. Tap a pin (or a
+  LOGS row) to select it; the box underneath names the camera, its MAC
+  address, best signal, range, pickups and when it was last seen.
+
+Police radios are never saved; only Flock cameras go in the log. **BACK** is
+the arrow in the top-left corner. On the StickS3 the third button is FOB, so
+RADAR is a row at the top of Settings instead.
+
 ### Desk mode
 
 <p align="center">
@@ -402,7 +441,7 @@ set pieces two Squachys act out follow the same setting.
        alt="Desk mode: the date and time in big digits over the fire scene with Squachy talking below; a catch appears as a small card; a squad message drops out from behind the clock with the sender's polaroid; the focus timer starts; the LOG shows real times; the time zone card asks once.">
 </p>
 
-**MODE** from TERMINAL MODE turns the board
+**Settings → DESK SETTINGS → OPEN DESK** turns the board
 into the thing beside the keyboard: your background, the date and the time in big seven-segment
 digits on a plate over it, Squachy underneath doing what he does, and a
 focus timer. **FOCUS 25** starts twenty-five minutes: the scene clears, he
@@ -443,10 +482,11 @@ opens it too):
        alt="NEWSROOM on a 2.8 inch CYD: the TONIGHT headlines and the HTP NEWS logo over a turning globe; Squachy at the anchor desk with a COMING UP list; BREAKING NEWS in big block letters on a red band, then a DRONE alert card with TAP FOR MORE INFO; the anchor reading an OWASP release off the wire; movie night from the back row, five heads in the dark heckling the screen; and a rainbow shooting star with The More You Know written along its trail.">
 </p>
 
-**MODE** on the main screen turns the board into a late-night news channel
-about the room it's in. Detection is exactly the same as on every other
-screen; the show is the log told better. It stays on through restarts until
-MODE moves you on to TERMINAL MODE.
+**NEWSROOM** at the top of Settings (or the serial console's `NEWSROOM`
+command) turns the board into a late-night news channel about the room it's
+in. Detection is exactly the same as on every other screen; the show is the
+log told better. It stays on through restarts until the show's **MODE** chip
+or its 1.5 s hold brings Squachy back.
 
 <p align="center">
   <img src="docs/sw.gif" width="640"
@@ -521,20 +561,20 @@ MODE moves you on to TERMINAL MODE.
 | Do this | What happens |
 |---|---|
 | Tap an empty spot | The remote: **NEXT** skips, **SWT3K** goes to the show's own movie night, **MOVIES** and **GAMES** list the card (NOW SHOWING), **SHOWS** sets each segment on, favourite or off, plus sound (speaker boards), a sleep timer and **SPEED** (1/2X to 2X). It closes itself after 15 seconds |
-| **MODE** and the **☰** key on the remote | MODE steps to TERMINAL MODE (then the desk, then Squachy); ☰ opens Settings, and BACK returns to the show |
+| **MODE** and the **☰** key on the remote | MODE leaves the show for the main screen, Squachy and all; ☰ opens Settings, and BACK returns to the show |
 | Tap the faint **[sw]** in the remote's bottom-left corner | [sw] squachwatch now, or back to the news if it's on |
 | Tap during WE INTERRUPT | Back to the show straight away |
 | Tap **IN RANGE** on the strip | Opens the LOG; BACK comes back to the show |
 | Tap **CALL** on the desk | The anchor takes your call with true facts about the room |
 | Tap **TAP FOR MORE INFO** | The catch's real alert card |
 | Hold anywhere for 1.5 s | Leaves the show for the main screen |
-| **MODE** chip | On to TERMINAL MODE (then the desk, then Squachy) |
+| **MODE** chip | Leaves the show for the main screen, Squachy and all |
 | T-Deck trackball | Press for the remote, roll right to skip; with the remote up the ball moves between its keys. Holding it 2 s is still POCKET MODE |
 
 The serial console's `NEWSROOM` command opens it from any home screen. It
 is not in the old two-slot build a classic CYD uses only to make the
 [move to the new layout](#more-room-on-the-classic-boards-v1540); once the
-board is on the new layout, MODE finds it.
+board is on the new layout, NEWSROOM is the row at the top of Settings.
 
 ### Human sensing
 
@@ -1032,9 +1072,10 @@ None of this finds anything. All of it is why you leave him on.
 | **REPLAY INTRO** | Settings | Runs the first-boot walkthrough again, after asking |
 | **RESET STATS** | Settings → SYSTEM | Clears every detection total, after asking. Outfits earned by count lock again; ones you found stay yours |
 | **Regulars** | Automatic | A device seen on three different days gets a name, on its LOG row and when he greets it |
-| **TERMINAL MODE** | MODE on the main screen (Settings on the StickS3) | Swaps Squachy and the pets for a desktop of windows: a LOG you can sort by time, kind, device or signal (tap a heading, tap again to flip), the AIR graph, COUNTS by kind and the LATEST catch. Tap a picked line again, or LATEST, and its alert card opens; closing it goes back to the terminal. For when you just want a detector (it used to be BORING MODE) |
-| **DESK MODE** | MODE on the main screen; its settings in Settings → DESK SETTINGS | The clock, [above](#desk-mode) |
-| **NEWSROOM** | MODE from TERMINAL MODE | The log as a newscast, with movie night every third episode and films and games from a microSD card, [above](#newsroom) |
+| **RADAR** | `[ RADAR ]` on the main bar, or Settings → RADAR (not on the StickS3's bar) | The radar detector for Flock cameras and police radios, with the Flock camera log and its virtual map, [above](#radar) |
+| **TERMINAL MODE** | Settings | Swaps Squachy and the pets for a desktop of windows: a LOG you can sort by time, kind, device or signal (tap a heading, tap again to flip), the AIR graph, COUNTS by kind and the LATEST catch. Tap a picked line again, or LATEST, and its alert card opens; closing it goes back to the terminal. For when you just want a detector (it used to be BORING MODE) |
+| **DESK MODE** | Settings → DESK SETTINGS → OPEN DESK; its settings on the same page | The clock, [above](#desk-mode) |
+| **NEWSROOM** | Settings, at the top | The log as a newscast, with movie night every third episode and films and games from a microSD card, [above](#newsroom) |
 
 And he can be thrown: press and hold him until he notices, drag, and let go
 while your finger is still moving. Some of the pets can be thrown too. They

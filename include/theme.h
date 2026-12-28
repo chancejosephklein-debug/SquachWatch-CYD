@@ -417,14 +417,15 @@ namespace Theme {
     };
     ButtonBarGeom computeButtonBar(int screenW, int screenH);
 
-    // MAIN is the normal [SCAN][LOG][DESK] bar. SCAN_PICKER relabels the
+    // MAIN is the normal [SCAN][LOG][RADAR] bar (the third slot was MODE;
+    // it opens RADAR now, and [FOB] on the StickS3). SCAN_PICKER relabels the
     // exact same three slots as [BLE][WIFI][BACK] -- CLEAR's SCAN
     // button opens this in place rather than switching screens, so the
     // slot positions (and hitTestButtonBar's ButtonId::SCAN/LOG/CLR
     // return values) stay identical; only the caller's interpretation
     // of a hit changes based on which mode it asked to draw.
     // LOG is the log screen's own bar: [SCAN][LOG][CLR]. The main screen's
-    // third slot is DESK, and clearing the log is only offered where the log
+    // third slot is RADAR, and clearing the log is only offered where the log
     // is actually on screen.
     enum class ButtonBarMode { MAIN, SCAN_PICKER, LOG };
     void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode = ButtonBarMode::MAIN);

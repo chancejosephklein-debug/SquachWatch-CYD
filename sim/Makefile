@@ -99,8 +99,10 @@ UI_SRCS  := $(SRC)/theme.cpp \
             $(SRC)/log_index.cpp \
             $(SRC)/bingo.cpp \
             $(SRC)/field_stats.cpp \
+            $(SRC)/radar.cpp \
             $(SRC)/ui_bingo.cpp \
             $(SRC)/ui_stats.cpp \
+            $(SRC)/ui_radar.cpp \
             $(SRC)/dex.cpp \
             $(SRC)/regulars.cpp \
             $(SRC)/show_memory.cpp \

@@ -190,6 +190,8 @@ static void cydGpsTick(uint32_t now);
 #include "bingo.h"
 #include "field_stats.h"
 #include "ui_stats.h"
+#include "radar.h"
+#include "ui_radar.h"
 #include "dex.h"
 #include "ui_dex.h"
 #include "ui_whack.h"
@@ -1906,6 +1908,11 @@ static int stickListId(int x, int y) {
             const int count = s_rawScanIsBle ? engine.rawBleCount() : engine.rawWifiCount();
             return (r >= 0 && r < count) ? r : -1;
         }
+        case AppState::RADAR: {
+            // LOGS only (SCAN and MAP are rect screens): the visible rows,
+            // with the arrow, CLEAR and the tabs added after them.
+            return uiRadarRowAt(x, y, w, h);
+        }
 #if SQUACH_MESH
         case AppState::MESH_MENU: {
             const MeshMenuRow r = uiMeshMenuHitTest(*canvas, x, y, w, h);
@@ -1919,7 +1926,8 @@ static bool stickIsList() {
     return state == AppState::SETTINGS || state == AppState::POWER_SAVER ||
            state == AppState::SECURITY || state == AppState::DETECTION_FILTER ||
            state == AppState::MESH_MENU || state == AppState::LOG ||
-           state == AppState::RAWSCAN || state == AppState::IGNORE_LIST;
+           state == AppState::RAWSCAN || state == AppState::IGNORE_LIST ||
+           (state == AppState::RADAR && uiRadarTab() == (uint8_t)RadarTab::LOGS);
 }
 
 // Screens whose every target is found by sweeping one id over the screen:
@@ -2028,7 +2036,8 @@ struct StickRect { int16_t x, y, w, h; };
 static StickRect s_stickRect[STICK_STOPS_MAX];
 static bool      s_stickRectOn = false;
 static bool stickIsRectScreen() {
-    return state == AppState::BINGO || state == AppState::STATS || state == AppState::WHACK || state == AppState::SAYS
+    return state == AppState::BINGO || state == AppState::STATS || state == AppState::WHACK || state == AppState::SAYS ||
+        (state == AppState::RADAR && uiRadarTab() != (uint8_t)RadarTab::LOGS)
 #if SQUACH_MESH
         || state == AppState::MESH_COMPOSE || state == AppState::SQUAD || state == AppState::MESH_PHRASE
 #endif
@@ -2040,6 +2049,7 @@ static uint8_t stickScreenRects(int16_t* rx, int16_t* ry, int16_t* rw, int16_t* 
         case AppState::STATS:        return uiStatsStopRects(*canvas, rx, ry, rw, rh, cap);
         case AppState::WHACK:        return uiWhackStopRects(*canvas, rx, ry, rw, rh, cap);
         case AppState::SAYS:         return uiSaysStopRects(*canvas, rx, ry, rw, rh, cap);
+        case AppState::RADAR:        return uiRadarStopRects(*canvas, rx, ry, rw, rh, cap);
 #if SQUACH_MESH
         case AppState::MESH_COMPOSE: return uiMeshComposeStopRects(rx, ry, rw, rh, cap);
         case AppState::SQUAD:        return uiSquadStopRects(rx, ry, rw, rh, cap);
@@ -2295,6 +2305,12 @@ static uint8_t stickStopsBuild(StickPt* out, uint8_t cap) {
         } else if (logRows) {
             const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
             for (int b = 0; b < 3; b++) add(bar.x[b] + bar.w[b] / 2, bar.y + bar.h / 2);   // SCAN, LOG, CLR
+        } else if (state == AppState::RADAR) {
+            // LOGS: the rows are the list; then the arrow, CLEAR and the tabs.
+            add(22, 12);                                             // BACK arrow
+            if (Radar::count()) add(w - 100, 21);                    // CLEAR
+            const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
+            for (int b = 0; b < 3; b++) add(bar.x[b] + bar.w[b] / 2, bar.y + bar.h / 2);   // SCAN, LOGS, MAP
         } else if (!panel) {
             add(w / 2, h - Theme::pinnedBackH(w) / 2);                      // BACK
         }
@@ -2453,6 +2469,7 @@ static bool stickListScroll(int delta) {
         case AppState::LOG:              uiLogScroll(delta);       return true;
         case AppState::RAWSCAN:          uiRawScanScroll(delta);   return true;
         case AppState::IGNORE_LIST:      uiIgnoreListScroll(delta); return true;
+        case AppState::RADAR:            uiRadarScroll(delta);     return true;
 #if SQUACH_MESH
         case AppState::MESH_MENU:        uiMeshMenuScroll(delta);  return true;
 #endif
@@ -4457,6 +4474,11 @@ static bool stickBackPoint(StickPt& at) {
             if (!uiSaysBackRect(*canvas, x, y, bw, bh)) return false;
             return put(x + bw / 2, y + bh / 2);
         }
+        case AppState::RADAR: {
+            int16_t x, y, bw, bh;
+            if (!uiRadarBackRect(x, y, bw, bh)) return false;
+            return put(x + bw / 2, y + bh / 2);
+        }
 #if SQUACH_MESH
         case AppState::MESH_COMPOSE: {
             int16_t x, y, bw, bh;
@@ -4976,8 +4998,9 @@ static void enterDesk() {
     uiDeskInit(*canvas);
 }
 
-// SIGNAL MODE: the broadcast as a home screen (ui_signal.h). The second stop
-// on MODE, after the main screen and before TERMINAL MODE.
+// SIGNAL MODE (NEWSROOM): the broadcast as a home screen (ui_signal.h). It
+// used to be the second stop on the main bar's MODE button; NEWSROOM is a
+// Settings row now, and the show's own MODE chip leaves the show.
 static void enterSignal() {
     s_backToSignal = false;
     s_logFromSignal = false;
@@ -5069,6 +5092,16 @@ static void enterStats() {
     state = AppState::STATS;
     transitionStart = millis();
     uiStatsInit(*canvas);
+}
+
+// RADAR: the live scan for Flock cameras and police radios, the Flock camera
+// log and its map. It took the main bar's third slot over from MODE. `tab`
+// picks the view it opens on (RadarTab: 0 scan, 1 logs, 2 map).
+static void enterRadar(uint8_t tab = 0) {
+    state = AppState::RADAR;
+    transitionStart = millis();
+    uiRadarInit(*canvas);
+    uiRadarSetTab(tab);
 }
 
 static void enterDex() {
@@ -8215,6 +8248,7 @@ void setup() {
     // type sits out, and those are read in init().
     Bingo::begin(engine);
     FieldStats::begin();
+    Radar::begin();
     Dex::begin();
     Regulars::begin();
     // The trail: where the board has been, with the saved networks naming HOME.
@@ -9975,6 +10009,7 @@ void loop() {
 #endif
     Bingo::tick(now);
     FieldStats::tick(now);
+    Radar::tick(engine, now);
     Dex::tick(now);
     Regulars::tick(now);
     {
@@ -11252,6 +11287,46 @@ void loop() {
             }
             break;
         }
+        case AppState::RADAR: {
+            drawTwoBand([&](TFT_eSPI& t, bool advance) { uiRadarTick(t, now, engine, advance); });
+            // As LOG: drag scrolls the camera log, and a button, tab, row or
+            // pin acts on release, only if the touch did not move past the
+            // scroll threshold. So a swipe that starts on a row scrolls
+            // instead of opening its map.
+            static bool gestureActive = false;
+            static bool gestureMoved  = false;
+            static int  gestureStartX = 0, gestureStartY = 0;
+            static int  lastY = -1;
+            static uint32_t gestureDownMs = 0;
+            if (touchJustDown) {
+                gestureActive = true;
+                gestureMoved  = false;
+                gestureStartX = tp.x;
+                gestureStartY = tp.y;
+                lastY = tp.y;
+                gestureDownMs = now;
+            }
+            if (tp.valid && gestureActive) {
+                const int dy = tp.y - lastY;
+                if (abs(dy) > 10) {
+                    gestureMoved = true;
+                    uiRadarScroll(dy > 0 ? -1 : 1);
+                    lastY = tp.y;
+                }
+            }
+            if (touchJustUp && gestureActive) {
+                if (!gestureMoved && now - gestureDownMs <= TAP_MAX_MS) {
+                    lastTouch = now;
+                    if (uiRadarHitTest(gestureStartX, gestureStartY, tft.width(), tft.height()) == RadarTap::BACK) {
+                        if (s_settingsTrip) enterSettings();   // as BINGO: back where it was opened
+                        else                goHome();
+                    }
+                }
+                gestureActive = false;
+                gestureMoved  = false;
+            }
+            break;
+        }
         case AppState::SYS_PROPS: {
             // A detection still takes the screen. The window can open on a
             // board nobody is watching -- a squad member's hello brings the
@@ -11515,8 +11590,9 @@ void loop() {
             constexpr int32_t  SQ_MOVE_PX = 12;
             constexpr int32_t  SQ_MOVE_PX_SQ = SQ_MOVE_PX * SQ_MOVE_PX;
 
-            // Hidden outfit-unlock gesture: hold the third button -- DESK
-            // now, CLR when this was written -- (not tap it) for
+            // Hidden outfit-unlock gesture: hold the third button -- RADAR
+            // now (FOB on the StickS3), DESK and CLR when this was written --
+            // (not tap it) for
             // CLR_UNLOCK_HOLD_MS. Same tracked-across-frames shape as
             // Squachy's own HELD/PETTED just below -- a touch that
             // starts on CLR is armed for that touch's whole lifetime,
@@ -11825,7 +11901,7 @@ void loop() {
                     else if (barBtn == ButtonId::CLR)  { s_scanPickerOpen = false; }
                 } else if (barBtn == ButtonId::LOG)  { Squachy::trigger(Squachy::Event::LOG_OPENED); enterLog(); }
                 else if (barBtn == ButtonId::SCAN) { s_scanPickerOpen = true; }
-                else if (boring && tp.y >= 20 && !Settings::backgroundLocked()) {
+                else if (boring && barBtn == ButtonId::NONE && tp.y >= 20 && !Settings::backgroundLocked()) {
                     // No Squachy to tap for this in boring mode — any tap
                     // on the main content area (below the title bar, not
                     // a real button, and not already claimed by an edge
@@ -11856,37 +11932,22 @@ void loop() {
                 }
                 sqActive = false;
             }
-            // Released before the hold threshold -- a normal tap on DESK.
+            // Released before the hold threshold -- a normal tap on RADAR.
             // Clearing the log moved to the LOG screen's own CLR, where the
             // thing being cleared is in front of you.
             if (touchJustUp && clrHoldActive) {
                 clrHoldActive = false;
                 // Only a press that started on THIS screen. One that began
                 // before an alert or the update window took over, and lifts
-                // after it handed back, is not a tap on DESK.
+                // after it handed back, is not a tap on RADAR.
                 if (!clrHoldFired && clrHoldStart >= transitionStart) {
 #if defined(STICKS3)
                     enterDesk();                       // FOB MODE: the StickS3 has no desk
 #else
-                    // MODE: normal -> NEWSROOM -> TERMINAL MODE -> desk -> normal.
-                    // The show's MODE chip takes the second step; the desk's
-                    // own MODE button takes the last.
-                    if (Settings::boringMode()) {
-                        Settings::toggleBoringMode();
-                        enterDesk();
-                        if (state == AppState::DESK)
-                            Theme::showToast("DESK MODE", "MODE again for Squachy", Theme::AMBER);
-                    } else {
-#if defined(SQW_STEPPING_STONE)
-                        // No show on the old two-slot build: straight on to TERMINAL MODE.
-                        Settings::toggleBoringMode();
-                        Theme::showToast("TERMINAL MODE", "MODE again for desk", Theme::GREEN);
-#else
-                        enterSignal();
-                        if (state == AppState::SIGNAL)
-                            Theme::showToast("NEWSROOM", "MODE again for terminal", Theme::PINK);
-#endif
-                    }
+                    // RADAR took this slot over from MODE: a tap opens it.
+                    // NEWSROOM, TERMINAL MODE and the desk are Settings rows
+                    // now (and the desk's own button still leaves for home).
+                    enterRadar();
 #endif
                 }
             }
@@ -13073,6 +13134,14 @@ void loop() {
                         case SettingsRow::FIELD_STATS:  enterStats(); break;
                         case SettingsRow::WHACK:        enterWhack(); break;
                         case SettingsRow::SAYS:         enterSays(); break;
+                        case SettingsRow::RADAR:        enterRadar(); break;
+                        case SettingsRow::NEWSROOM:
+                            // The show, which used to be the first MODE step.
+                            // Coming from TERMINAL MODE, drop it so the show
+                            // has its Squachy back when it returns home.
+                            if (Settings::boringMode()) Settings::toggleBoringMode();
+                            enterSignal();
+                            break;
                         case SettingsRow::CRYPTID_GUIDE:
                             state = AppState::CRYPTID_GUIDE;
                             transitionStart = now;
@@ -14384,11 +14453,11 @@ void loop() {
                     // The remote, the call-in line, or YAH, I KNOW.
                     lastTouch = now;
                     if (uiSignalTakeMenu()) { s_settingsFromSignal = true; enterSettings(); break; }   // the remote's MENU
-                    if (uiSignalTakeMode()) {   // the remote's MODE: the same step as the bottom bar's MODE chip
+                    if (uiSignalTakeMode()) {   // the remote's MODE: out of the show, as the show's own chip does
                         Settings::signalActive(false);
-                        if (!Settings::boringMode()) Settings::toggleBoringMode();
+                        if (Settings::boringMode()) Settings::toggleBoringMode();
                         enterClear();
-                        Theme::showToast("TERMINAL MODE", "MODE again for desk", Theme::GREEN);
+                        Theme::showToast("NORMAL MODE", "Back to Squachy", Theme::CYAN);
                         break;
                     }
                     uint8_t km[6];
@@ -14402,12 +14471,13 @@ void loop() {
                     s_logFromSignal = true;
                     enterLog();
                 } else if (uiSignalHitMode(tp.x, tp.y, tft.width(), tft.height())) {
-                    // MODE: the step after the show is TERMINAL MODE, on the main screen.
+                    // The show's MODE chip: out of the show, back to the main screen.
+                    // NEWSROOM is a Settings row now that the bar's slot is RADAR.
                     lastTouch = now;
                     Settings::signalActive(false);
-                    if (!Settings::boringMode()) Settings::toggleBoringMode();
+                    if (Settings::boringMode()) Settings::toggleBoringMode();
                     enterClear();
-                    Theme::showToast("TERMINAL MODE", "MODE again for desk", Theme::GREEN);
+                    Theme::showToast("NORMAL MODE", "Back to Squachy", Theme::CYAN);
                 } else if (uiSignalHitMonitor(tp.x, tp.y)) {
                     // The guest's real card. The show keeps a copy of the
                     // guest; the row is found again by its MAC.

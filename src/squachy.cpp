@@ -343,8 +343,8 @@ static const char* const ONBOARD_LINES[] = {
     "Down there: SCAN rescans, LOG shows history, FOB is keychain mode.",
     "Just want the data? Settings > TERMINAL MODE swaps me for a dashboard. No hard feelings.",
 #else
-    "Down there: SCAN rescans, LOG shows history, MODE switches how this looks.",
-    "MODE steps: NEWSROOM, then TERMINAL MODE, then a desk clock, then back to me.",
+    "Down there: SCAN, LOG, RADAR. RADAR scans for Flock cams and cops and maps each Flock cam it logs.",
+    "NEWSROOM, TERMINAL MODE and the desk are in Settings now.",
 #endif
 #if defined(STICKS3)
     "Front button steps, hold it to pick. Side button goes back, hold it to go home.",
