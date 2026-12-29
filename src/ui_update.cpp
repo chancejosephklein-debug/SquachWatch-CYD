@@ -243,7 +243,11 @@ void drawSwitchPanel(TFT_eSPI& t) {
     t.setCursor(p.x + (p.w - t.textWidth(head)) / 2, y);
     t.print(head);
     y += lineH(t) + 4;
+#if defined(SQW_DUAL_F32)
+    const char* l1 = "Restarts into Flipper32.";
+#else
     const char* l1 = "Restarts into the other version.";
+#endif
     const char* l2 = "Your settings stay.";
     t.setTextColor(Theme::WHITE, Theme::BG);
     t.setCursor(p.x + (p.w - t.textWidth(l1)) / 2, y); t.print(l1);

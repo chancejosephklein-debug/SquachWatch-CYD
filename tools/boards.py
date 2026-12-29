@@ -34,7 +34,8 @@ web-flasher manifest, by offset -- the manifest is what the flasher writes, so
 the release is made of exactly the files the flasher will ask for:
 
     below 0x8000  the bootloader      0x8000   the partition table
-    0xe000        otadata (boot_app0) 0x10000  the app
+    otadata (boot_app0) and the app next, at the offsets of the board's
+    layout -- see LAYOUTS below (classic, updater, dual)
 
 Several boards name the same file (every CYD's esp32-bootloader.bin, every
 16 MB S3's twatch-s3-partitions.bin). That is only right while they build the
@@ -83,16 +84,31 @@ def manifest_path(env):
     return os.path.join(ROOT, "web-flasher", "manifest-%s.json" % env)
 
 
+# Where a layout puts the otadata (boot_app0) and the app. "updater" is the
+# classic CYDs' twin: the updater at 0x10000, SquachWatch at 0x110000. "dual"
+# is the shared Squatcher + Flipper32 table (Squatcher at 0x20000, otadata at
+# 0x1E000, no updater part; the app slot is pinned by cmd_check against the
+# board's own partition CSV).
+LAYOUTS = {
+    "classic": {"firmware": 0x10000, "boot_app0": 0xE000},
+    "updater": {"firmware": 0x110000, "updater": 0x10000, "boot_app0": 0xE000},
+    "dual":    {"firmware": 0x20000, "boot_app0": 0x1E000},
+}
+
+
+def layout(env):
+    b = BY_ENV.get(env, {})
+    return "dual" if b.get("dual") else "updater" if b.get("updater") else "classic"
+
+
 def parts(env):
     """(role, file name, offset) for each part the board's manifest flashes."""
     m = json.load(open(manifest_path(env), encoding="utf-8"))
-    upd = bool(BY_ENV.get(env, {}).get("updater"))   # the updater layout: updater at 0x10000, SquachWatch at 0x110000
+    at = {off: role for role, off in LAYOUTS[layout(env)].items()}
     out = []
     for p in m["builds"][0]["parts"]:
         off = p["offset"]
-        role = ("updater" if upd and off == 0x10000 else "firmware" if off == (0x110000 if upd else 0x10000)
-                else "partitions" if off == 0x8000
-                else "boot_app0" if off == 0xE000 else "bootloader" if off < 0x8000 else None)
+        role = ("partitions" if off == 0x8000 else "bootloader" if off < 0x8000 else at.get(off))
         if role is None:
             sys.exit("::error::%s: a part at 0x%x is not one this script knows" % (env, off))
         out.append((role, p["path"], off))
@@ -343,8 +359,8 @@ def cmd_check():
             # published (boards on the old layout update from it, and it moves
             # them, include/ota_move.h), but the flasher installs its twin.
             t = BY_ENV.get(b["next"])
-            if not t or not t.get("updater") or t["status"] != "release":
-                errs.append("%s: its twin %s must be a released updater-layout board" % (env, b["next"]))
+            if not t or t["status"] != "release" or not (t.get("updater") or t.get("dual")):
+                errs.append("%s: its twin %s must be a released board on a twin layout (updater or dual)" % (env, b["next"]))
             if "[env:%s]" % b["next"] not in ini:
                 errs.append("%s: its twin has no [env:%s] in platformio.ini" % (env, b["next"]))
         if not os.path.isfile(manifest_path(env)):
@@ -361,6 +377,30 @@ def cmd_check():
         fw = [p for r, p, _ in ps if r == "firmware"]
         if fw and fw[0] != env + "-firmware.bin":
             errs.append("%s: its app must be %s-firmware.bin (updates fetch it by that name), not %s" % (env, env, fw[0]))
+        if b.get("dual") and b.get("updater"):
+            errs.append("%s: dual and updater are two layouts, pick one" % env)
+        if b.get("dual"):
+            # The manifest is what a browser install writes; the partition CSV
+            # is what the build lays out. They must agree, or an install writes
+            # the app where the table does not look for it.
+            sec = re.search(r"^\[env:%s\][^\n]*\n(.*?)(?=^\[|\Z)" % re.escape(env), ini, re.M | re.S)
+            m = re.search(r"^\s*board_build\.partitions\s*=\s*(\S+)", sec.group(1), re.M) if sec else None
+            tab = {}
+            if m and os.path.isfile(os.path.join(ROOT, m.group(1))):
+                for line in open(os.path.join(ROOT, m.group(1)), encoding="utf-8"):
+                    f = [x.strip() for x in line.split(",")]
+                    if len(f) >= 5 and not f[0].startswith("#"):
+                        tab[f[2]] = int(f[3], 0)
+            off = {r: o for r, _, o in ps}
+            if not tab:
+                errs.append("%s: dual board needs board_build.partitions naming its table in [env:%s]" % (env, env))
+            else:
+                if off.get("firmware") != tab.get("ota_0"):
+                    errs.append("%s: its manifest puts the app at 0x%x, its table puts ota_0 at 0x%x"
+                                % (env, off.get("firmware", -1), tab.get("ota_0", -1)))
+                if off.get("boot_app0") != tab.get("ota"):
+                    errs.append("%s: its manifest puts otadata at 0x%x, its table puts otadata at 0x%x"
+                                % (env, off.get("boot_app0", -1), tab.get("ota", -1)))
         if b.get("merged") and b["chip"] not in MERGE:
             errs.append("%s: no merged-image settings for %s" % (env, b["chip"]))
         if b.get("next"):

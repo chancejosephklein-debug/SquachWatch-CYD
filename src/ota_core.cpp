@@ -260,6 +260,7 @@ static bool verNewer(const char* a, const char* b) {   // a newer than b
 }
 
 void noteAvailable(const char* version, const char* who) {
+    if (!updatesAllowed()) return;   // dual build: the other slot is Flipper32's, nothing to install
     if (!verNewer(version, runningVersion())) return;
     if (s_avail[0] && !verNewer(version, s_avail)) return;   // already know one as new
     if (*version == 'v' || *version == 'V') version++;

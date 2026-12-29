@@ -208,6 +208,12 @@ void drawUpdateTab(TFT_eSPI& t, const Geom& g) {
     // As the build stamped it: a release is "v1.10.1", a bench build carries
     // the commit and "-dirty" after it, and both are the truth about what is
     // running. Cut to what the panel holds rather than dressed up.
+    if (!OtaCore::updatesAllowed()) {
+        row(t, g, y, "Running", OtaCore::runningVersion(), Theme::W95_DKSHADOW, true);
+        para(t, g.px + 8, y + LINE + 4, g.pw - 16, g.py + g.ph - 3,
+             "Updates are off in this build. Install from a PC.");
+        return;
+    }
     row(t, g, y, "Running", OtaCore::runningVersion(), Theme::W95_DKSHADOW, true);
     y += LINE;
 
@@ -356,7 +362,7 @@ void uiSysPropsTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool 
     // The buttons. UPDATE NOW only where it belongs -- a button that acts on
     // the other tabs' content would be a button that means different things
     // in different places.
-    if (s_tab == TAB_UPDATE) {
+    if (s_tab == TAB_UPDATE && OtaCore::updatesAllowed()) {
         boldButton(t, b.laterX, g.btnY, b.laterW, BTN_H, "Later");
         boldButton(t, b.updX, g.btnY, b.updW, BTN_H, "Update now");
         // The default button, the one a keyboard would have focused.
@@ -374,7 +380,7 @@ uint8_t uiSysPropsStops(TFT_eSPI& t, int16_t* xs, int16_t* ys, uint8_t cap) {
     Theme::bubbleFontOff(t);
     uint8_t n = 0;
     auto add = [&](int x, int y) { if (n < cap) { xs[n] = (int16_t)x; ys[n] = (int16_t)y; n++; } };
-    if (s_tab == TAB_UPDATE) {
+    if (s_tab == TAB_UPDATE && OtaCore::updatesAllowed()) {
         add(b.updX + b.updW / 2, g.btnY + BTN_H / 2);
         add(b.laterX + b.laterW / 2, g.btnY + BTN_H / 2);
     } else {
@@ -399,7 +405,7 @@ SysPropsHit uiSysPropsTouch(TFT_eSPI& t, int x, int y) {
     for (uint8_t i = 0; i < TAB_N; i++)
         if (in(x, y, g.x + 4 + i * g.tabW, g.tabY - 2, g.tabW, TAB_H + 4)) { s_tab = i; return SysPropsHit::NONE; }
 
-    if (s_tab == TAB_UPDATE) {
+    if (s_tab == TAB_UPDATE && OtaCore::updatesAllowed()) {
         if (in(x, y, b.laterX, g.btnY, b.laterW, BTN_H)) return SysPropsHit::CLOSE;
         if (in(x, y, b.updX, g.btnY, b.updW, BTN_H))     return SysPropsHit::UPDATE_NOW;
         // The checkbox, and its words: a label you can tap is the difference

@@ -5788,9 +5788,11 @@ static bool secretNamespace(const char* ns) {
     // duress wipe is for.
     // "myalerts" is the WiFi names the owner asked to be warned about, which
     // says what they are watching for.
+    // "hs" and "evil" are Flipper32's handshake captures and evil-twin logs
+    // (WiFi names and submitted passwords) in the shared NVS.
     return !strcmp(ns, "meshtalk") || !strcmp(ns, "ignore") || !strcmp(ns, "otawifi") ||
            !strcmp(ns, "loradm") || !strcmp(ns, "loranames") || !strcmp(ns, "regulars") ||
-           !strcmp(ns, "myalerts");
+           !strcmp(ns, "myalerts") || !strcmp(ns, "hs") || !strcmp(ns, "evil");
 }
 
 static void physicalNvsWipe() {
@@ -7016,9 +7018,11 @@ static void printBootBanner() {
         case ESP_RST_WDT:
         case ESP_RST_BROWNOUT:
             Serial.println("*** That was not a clean boot.");
+#if !defined(SQW_DUAL_F32)
             Serial.println("*** The crash is saved in flash. To read it out:");
             Serial.println("***   esptool read_flash 0x3F0000 0x10000 core.bin");
             Serial.println("***   espcoredump.py info_corefile -c core.bin firmware.elf");
+#endif
             if (g_lastCrash.haveDump) {
                 Serial.printf("*** In task %s at 0x%08lx (cause %lu, address 0x%08lx)%s\n",
                               g_lastCrash.task, (unsigned long)g_lastCrash.pc,
@@ -10508,7 +10512,8 @@ void loop() {
         if (MeshTalk::takeNudge(n)) {
             uint8_t mine[3] = { 0, 0, 0 };
             MeshMsg::parseVersion(OtaCore::runningVersion(), mine);
-            if (!Settings::remoteUpdate())            Serial.println("[nudge] ignored: REMOTE UPDATE is off");
+            if (!OtaCore::updatesAllowed())           Serial.println("[nudge] ignored: updates are off in this build");
+            else if (!Settings::remoteUpdate())       Serial.println("[nudge] ignored: REMOTE UPDATE is off");
             else if (Security::locked())              Serial.println("[nudge] ignored: locked");
             else if (!MeshMsg::versionNewer(n.ver, mine)) Serial.println("[nudge] ignored: not newer than this build");
             else { s_nudge = n; s_nudgePending = true; }
