@@ -1012,6 +1012,15 @@ static uint16_t CAP_NY_MIN = 0, CAP_NY_MAX = TFT_HEIGHT - 1;
 // taps nowhere near the finger -- most of them on the rotate button.
 static uint16_t CAP_NX_MIN = 0, CAP_NX_MAX = TFT_WIDTH - 1;
 static uint16_t CAP_NY_MIN = 0, CAP_NY_MAX = TFT_HEIGHT - 1;
+#elif defined(CYD32C) || defined(CYD35C)
+// The GT911 reports the panel's own pixels in its native portrait frame
+// (320x480 on the 3.5", 240x320 on the 3.2"). Without this branch both fell
+// through to the 2.8" capacitive ranges below -- the same fault the WS_C5_35
+// note describes -- so a board that had not finished the five-target
+// calibration mapped every tap far from the finger, and the SKIP button on
+// the TOUCH SETUP screen could not be hit either.
+static uint16_t CAP_NX_MIN = 0, CAP_NX_MAX = TFT_WIDTH - 1;
+static uint16_t CAP_NY_MIN = 0, CAP_NY_MAX = TFT_HEIGHT - 1;
 #else
 static uint16_t CAP_NX_MIN = 32,  CAP_NX_MAX = 166;
 static uint16_t CAP_NY_MIN = 10,  CAP_NY_MAX = 308;

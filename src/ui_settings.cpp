@@ -107,6 +107,11 @@ int  twatchChipC();                            // main.cpp: the chip's temperatu
 #endif
 
 static const SettingsRow ALL_ROWS[] = {
+#if defined(SQW_DUAL_F32)
+    // First under the gear on the dual-boot build: the door to SWITCH TO
+    // Flipper32, without a scroll down to the SYSTEM row at the bottom.
+    SettingsRow::UPDATE_FIRMWARE,
+#endif
 #if defined(TWATCH_S3)
     // The watch's own page, first: what only a watch has to think about grew
     // to ten rows, so the main list carries one row that opens it.
@@ -392,7 +397,7 @@ static bool isSquachyOnlyRow(SettingsRow r) {
            r == SettingsRow::PET || r == SettingsRow::AURA;
 }
 
-enum class RowGroupId : uint8_t { APPEARANCE, BEHAVIOR, SQUACHY, SYSTEM, DESK, SQUAD, WATCH, FONTS, ALERTS, WARDRIVE, JOURNAL };
+enum class RowGroupId : uint8_t { APPEARANCE, BEHAVIOR, SQUACHY, SYSTEM, DESK, SQUAD, WATCH, FONTS, ALERTS, WARDRIVE, JOURNAL, DUAL };
 static RowGroupId s_rowGroup = RowGroupId::SYSTEM;  // the row being drawn: its group...
 static uint16_t foldBit(RowGroupId g) { return (uint16_t)(1u << (uint8_t)g); }
 
@@ -531,6 +536,13 @@ static RowGroupId groupFor(SettingsRow r) {
         case SettingsRow::DESK_MODE:
         case SettingsRow::SHOW_OFF:
             return RowGroupId::SQUACHY;
+#if defined(SQW_DUAL_F32)
+        // UPDATE FIRMWARE sits at the top of the main list on the dual-boot
+        // build (it holds SWITCH TO Flipper32). Its own headerless group keeps
+        // that row free of a card and the SYSTEM card below as it was.
+        case SettingsRow::UPDATE_FIRMWARE:
+            return s_page == SettingsPage::MAIN ? RowGroupId::DUAL : RowGroupId::SYSTEM;
+#endif
         default:  // CALIBRATE, CHECK_COLORS, DIAGNOSTICS, RESET_STATS, BACK
             return RowGroupId::SYSTEM;
     }
@@ -547,6 +559,7 @@ static const char* groupName(RowGroupId g) {
         case RowGroupId::ALERTS:     return "ALERT CARD";
         case RowGroupId::WARDRIVE:   return "WARDRIVE";
         case RowGroupId::JOURNAL:    return "FIELD JOURNAL";
+        case RowGroupId::DUAL:       return "SYSTEM";
 #if defined(TDECK_PLUS) || defined(WIO_TRACKER_L2_PRO)
         case RowGroupId::WATCH:      return "LORA";    // the T-Deck has the watch's LoRa rows and nothing else of the watch's
 #else
@@ -571,6 +584,7 @@ static uint16_t groupColor(RowGroupId g) {
         case RowGroupId::WARDRIVE:   return Theme::GREEN;
         case RowGroupId::JOURNAL:    return Theme::AMBER;
         case RowGroupId::WATCH:      return Theme::AMBER;
+        case RowGroupId::DUAL:       return Theme::CYAN;
         default:                     return Theme::VAPOR_PURPLE;
     }
 }
@@ -657,7 +671,7 @@ static uint8_t buildDisplayList(DisplayItem* out) {
         // top of the list and read as a heading in its own right. It lives in
         // the SQUACHY cluster now, so that exemption would suppress the
         // SQUACHY header whenever APPEARANCE happened to come first in it.
-        const bool headerless = s_appearance && rows[i] == SettingsRow::BACK;
+        const bool headerless = (s_appearance && rows[i] == SettingsRow::BACK) || g == RowGroupId::DUAL;
         if (!headerless && (!haveLastGroup || g != lastGroup)) {
             out[count].isHeader = true;
             out[count].group = g;
