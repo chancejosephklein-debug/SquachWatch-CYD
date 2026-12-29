@@ -27,11 +27,14 @@ static inline uint16_t from332(uint8_t i) {
 
 // ---- where things landed, for the taps --------------------------------------------
 struct Rect { int16_t x, y, w, h; bool ok; };
-static Rect s_btn[5], s_queue, s_chip[4];
-void forget() { for (auto& r : s_btn) r.ok = false; s_queue.ok = false; for (auto& r : s_chip) r.ok = false; }
+static Rect s_btn[5], s_queue, s_chip[4], s_radar;
+void forget() { for (auto& r : s_btn) r.ok = false; s_queue.ok = false; for (auto& r : s_chip) r.ok = false; s_radar.ok = false; }
 static bool get(const Rect& r, int& x, int& y, int& w, int& h) { if (!r.ok) return false; x = r.x; y = r.y; w = r.w; h = r.h; return true; }
 bool buttonRect(uint8_t i, int& x, int& y, int& w, int& h) { return i < 5 && get(s_btn[i], x, y, w, h); }
 bool queueRect(int& x, int& y, int& w, int& h) { return get(s_queue, x, y, w, h); }
+bool radarRect(int& x, int& y, int& w, int& h) { return get(s_radar, x, y, w, h); }
+struct SC;
+static void markRadar(SC& s, float x, float y, float w, float h);
 bool chipRect(uint8_t i, int& x, int& y, int& w, int& h) { return i < 4 && get(s_chip[i], x, y, w, h); }
 
 // ---- the colour roles in use --------------------------------------------------------
@@ -397,9 +400,11 @@ static void content(SC& s, const Card& c, Box B, const K& k, const Clk& ck, CO o
             if (x + 6 + s.bangW(tl) <= B.x + B.w - 4) { x = s.bang(x + 6, y - 3, tl, k.type); x = iconAfter(s, c.type, x, y - 1, 22, k.bg); }
         }
         if (!chipsDone) {
-            const float wa = c.owner[0] ? s.textW(c.owner) + 10 : 0, wm = s.textW(c.met) + 10, need = wa + wm + 18;
-            if (x + need < B.x + B.w - 4) {
-                x += 8;
+            const float wa = c.owner[0] ? s.textW(c.owner) + 10 : 0, wm = s.textW(c.met) + 10;
+            const float wr = c.radar ? s.textW("RADAR") + 10 : 0;
+            const bool fitOM = x + wa + wm + 18 + (wr ? wr + 5 : 0) < B.x + B.w - 4;
+            x += 8;
+            if (fitOM) {
                 const char* labs[2] = { c.owner, c.met }; const uint16_t cols[2] = { c.ownerAway ? k.chipA : k.muted, k.chipB };
                 for (int i = 0; i < 2; i++) {
                     if (!labs[i][0]) continue;
@@ -408,6 +413,12 @@ static void content(SC& s, const Card& c, Box B, const K& k, const Clk& ck, CO o
                     s.text(x + 5, y + 8, labs[i], cols[i]); x += w + 5;
                 }
                 chipsDone = true;
+            }
+            if (c.radar && x + wr < B.x + B.w - 4) {   // the RADAR chip stays even when owner/met dropped out
+                if (o.chipRound) s.drawRR(x, y + 5, wr, 13, 4, k.accent); else s.drawRect(x, y + 5, wr, 13, k.accent);
+                s.text(x + 5, y + 8, "RADAR", k.accent);
+                markRadar(s, x, y + 5, wr, 13);
+                x += wr + 5;
             }
         }
         y += 27;
@@ -430,9 +441,20 @@ static void content(SC& s, const Card& c, Box B, const K& k, const Clk& ck, CO o
         s.text(vx, y + 1 + i * 10, fitTo(s, vals[i], i < 2 ? maxW : R - vx, buf, sizeof buf), isConf ? confCol : isOwner ? (c.ownerAway ? k.chipA : k.text) : k.text);
     }
     // No room for the chips: MET goes at the right of the rows (the OWNER row
-    // already says what the owner chip would).
-    if (!chipsDone) s.textR(R, ownerRow ? y + 1 : y + 11, fitTo(s, c.met, 58, buf, sizeof buf), k.chipB);
-    if (!chipsDone && !ownerRow && c.owner[0]) s.textR(R, y + 1, c.owner, c.ownerAway ? k.chipA : k.muted);
+    // already says what the owner chip would). A RADAR camera takes that spot
+    // as a real chip there instead, so it still reads as one and can be tapped.
+    if (!chipsDone) {
+        if (c.radar) {
+            const float rw = s.textW("RADAR") + 10, ry = (ownerRow ? y + 1 : y + 11) - 3, rx = R - rw;
+            if (o.chipRound) s.drawRR(rx, ry, rw, 13, 4, k.accent); else s.drawRect(rx, ry, rw, 13, k.accent);
+            s.text(rx + 5, ry + 3, "RADAR", k.accent);
+            markRadar(s, rx, ry, rw, 13);
+            if (ownerRow) s.textR(R, y + 11, fitTo(s, c.met, 58, buf, sizeof buf), k.chipB);
+        } else {
+            s.textR(R, ownerRow ? y + 1 : y + 11, fitTo(s, c.met, 58, buf, sizeof buf), k.chipB);
+            if (!ownerRow && c.owner[0]) s.textR(R, y + 1, c.owner, c.ownerAway ? k.chipA : k.muted);
+        }
+    }
     // the ladder column
     const float ly0 = o.verdict ? B.y + 30 : B.y + 4; float lh = B.y + B.h - 4 - ly0; if (lh > 126) lh = 126;
     s.fillRect(px, ly0, o.ladW, lh, k.ladBg); s.drawRect(px, ly0, o.ladW, lh, k.ladEdge);
@@ -503,6 +525,7 @@ static void snoozeChips(SC& s, const Card& c, BK kind, const BO& o, const Clk& c
     for (int i = 0; i < 4; i++) { const float x = o.x0 + 6 + i * (w + 6); face(s, kind, x, 167, w, 30, SNZ[i], false, false, o, ck); s.mark(s_chip[i], x, 167, w, 30); }
 }
 static void markQueue(SC& s, float x, float y, float w, float h) { s.mark(s_queue, x, y, w, h); }
+static void markRadar(SC& s, float x, float y, float w, float h) { s.mark(s_radar, x, y, w, h); }
 static bool blinkOn(const Clk& ck, uint32_t dur, uint32_t period) { return ck.qa < dur && ((ck.qa / period) % 2 == 0); }
 
 // ===================== the eleven skins =====================
@@ -532,7 +555,11 @@ static void sSunset(SC& s, const Card& c, const Clk& ck, bool sunset) {
     s.fillRect(X0 + 3, Y0 + 32, WW - 6, 13, P.indigo);
     float mx = X0 + 8;
     if (c.owner[0]) { s.text(mx, Y0 + 35, c.owner, c.ownerAway ? P.gold : P.dim); s.hline(mx, Y0 + 43, 5, P.gold); mx += s.textW(c.owner) + 16; }
-    if (c.met[0]) { s.text(mx, Y0 + 35, c.met, P.lav); s.hline(mx, Y0 + 43, 5, P.lav); }
+    if (c.met[0]) { s.text(mx, Y0 + 35, c.met, P.lav); s.hline(mx, Y0 + 43, 5, P.lav); mx += s.textW(c.met) + 10; }
+    if (c.radar) {
+        const float rw = s.textW("RADAR") + 10;
+        if (mx + 6 + rw < X0 + WW - 70) { s.fillRect(mx + 6, Y0 + 33, rw, 11, P.aqua); s.text(mx + 11, Y0 + 35, "RADAR", P.night); markRadar(s, mx + 6, Y0 + 32, rw, 13); }
+    }
     if (c.queue) {
         char more[16]; snprintf(more, sizeof more, "SKIP +%u >", (unsigned)c.queue);
         const float mw = s.textW(more), bx = X0 + WW - 8 - mw;
@@ -594,7 +621,10 @@ static void sDesktop(SC& s, const Card& c, const Clk& ck, bool sunset) {
         const bool ownerRow = c.ownerRow[0] != 0;
         const char* keys[5] = { "WHO", "MAC", "SEEN", ownerRow ? "OWNER" : "CONF", "CONF" }; const char* vals[5] = { c.who, c.mac, c.seen, ownerRow ? c.ownerRow : c.conf, c.conf };
         for (int i = 0; i < (ownerRow ? 5 : 4); i++) { const bool isConf = keys[i][0] == 'C', isOwner = keys[i][0] == 'O'; s.text(16, 155 + i * 9, keys[i], P.dim); s.text(46, 155 + i * 9, fitTo(s, vals[i], i < 2 ? 190 : 258, buf, sizeof buf), isConf ? (c.confLevel >= 2 ? P.mint : c.confLevel ? P.gold : P.rose) : isOwner ? (c.ownerAway ? P.gold : P.pale) : P.pale); }
-        s.textR(304, 155, fitTo(s, c.met, 60, buf, sizeof buf), P.lav);
+        if (c.radar) {
+            const float rw = s.textW("RADAR") + 10, rx = 304 - rw;
+            s.drawRect(rx, 153, rw, 12, P.aqua); s.text(rx + 5, 155, "RADAR", P.aqua); markRadar(s, rx, 153, rw, 12);
+        } else s.textR(304, 155, fitTo(s, c.met, 60, buf, sizeof buf), P.lav);
     }
     snoozeChips(s, c, BK::TASKBAR, bo, ck, P.night, P.rose2, P.pale);
     buttons(s, c, BK::TASKBAR, bo, ck);
@@ -688,6 +718,10 @@ static void sTiling(SC& s, const Card& c, const Clk& ck, bool) {
     }
     if (c.queue) markQueue(s, 16, 0, (n - 1) * 14, 14);
     s.text(4 + n * 14, 3, c.typeShort, P.peach);
+    if (c.radar) {
+        const float rw = s.textW("RADAR") + 10, rx = 10 + n * 14 + s.textW(c.typeShort);
+        if (rx + rw < 230) { s.fillRect(rx, 1, rw, 12, P.aqua); s.text(rx + 5, 3, "RADAR", P.night); markRadar(s, rx, 0, rw, 14); }
+    }
     s.textR(316, 3, "| 14:43", P.lav);
     if (c.owner[0]) s.textR(316 - s.textW("| 14:43") - 6, 3, c.owner, c.ownerAway ? P.gold : P.dim);
     BO bo; bo.keys = true; bo.y = 207; bo.h = 30; bo.x0 = 4; bo.x1 = 316; bo.gap = 3;
@@ -760,6 +794,10 @@ static void sAmiga(SC& s, const Card& c, const Clk& ck, bool) {
     s.t.fillRect(0, 0, s.pw, s.ph, blue);
     // the Workbench screen behind; its title bar stays showing at the top
     s.fillRect(s.dx0(), 0, s.dw(), 11, P.pale); s.text(3, 2, "Workbench release.", blue);
+    if (c.radar) {
+        const float rw = s.textW("RADAR") + 10;
+        s.fillRect(120, 1, rw, 10, P.gold); s.text(125, 2, "RADAR", P.night); markRadar(s, 120, 0, rw, 11);
+    }
     if (c.queue) { char more[12]; snprintf(more, sizeof more, "SKIP +%u", (unsigned)c.queue); const bool bl = blinkOn(ck, 600, 100); s.text(214, 2, more, bl ? P.gold : P.night); markQueue(s, 212, 0, s.textW(more) + 4, 11); }
     gadgetDepth(s, 303, 0, P.pale);
     s.fillRect(16, 26, 22, 22, P.pale); s.fillRect(20, 26, 14, 8, P.night); s.fillRect(28, 28, 4, 5, P.pale); s.fillRect(19, 38, 16, 9, P.gold); s.textC(27, 52, "SQUACH", P.pale);
@@ -901,6 +939,7 @@ static void sTerm(SC& s, const Card& c, const Clk& ck, bool) {
     label(3, 0, " SQUACHWATCH ", hi);
     char of[16]; if (c.queue) snprintf(of, sizeof of, " SKIP +%u ", (unsigned)c.queue); else snprintf(of, sizeof of, " 1 OF 1 "); label(38, 0, of, c.queue ? hi : dim);
     if (c.queue) markQueue(s, cx6(38), 0, 60, 8);
+    if (c.radar && !s_infoBody) { label(20, 0, " RADAR ", acc); markRadar(s, cx6(20), 0, 54, 8); }
     if (s_infoBody) {
         label(38, 0, " INFO ", dim);
         infoBody(s, { cx6(1) + 2, ry8(1) + 2, cx6(51) - cx6(1) - 2, ry8(25) - ry8(1) - 2 }, bg);

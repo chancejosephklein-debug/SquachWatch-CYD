@@ -412,27 +412,47 @@ opens the radar detector. It watches for two things: **Flock cameras**
   CLOSE, NEAR, HERE), a five-bar strength meter and a sweeping scope with a
   blip per target, cyan for Flock and red for police. Blips nearer the
   middle are stronger signals. Under the scope sit the strongest target's
-  name, signal in dBm, estimated range and whether it is getting CLOSER,
-  FARTHER or holding STEADY. ALL CLEAR when neither is around.
+  name, its smoothed signal in dBm (one average per second, the last eight
+  kept), estimated range and whether it is getting CLOSER, FARTHER or
+  holding STEADY: the last two seconds against the two before them, so one
+  noisy reading no longer flips the word. ALL CLEAR when neither is around.
 - **LOGS**. Every Flock camera the board has picked up, newest first: its
   label, the strongest signal heard from it, how many times it has been
-  picked up, and when it was last seen. Twelve cameras are kept; a
-  thirteenth drops the oldest. Tap a row to open that camera on the map.
-  **CLEAR** arms on the first tap and wipes the log on the second. The log
-  lives in flash and survives a restart; RADAR keeps logging Flock cameras
-  in the background while other screens are up.
-- **MAP**. A virtual map of the logged cameras: YOU in the middle, range
-  rings at 20, 40 and 60 metres, and a numbered pin for each camera. Its
-  distance from YOU comes from the strongest signal ever heard from it (about
-  1 m at -40 dBm, rising about 1.6x every 5 dB); its bearing is a fixed
-  direction hashed from the camera's MAC address, so a camera always sits in
-  the same place on the map. It is a picture, not a compass. Tap a pin (or a
-  LOGS row) to select it; the box underneath names the camera, its MAC
-  address, best signal, range, pickups and when it was last seen.
+  picked up, and when it was last seen. 24 cameras are kept; the 25th drops
+  the oldest. Tap a row to open that camera on the map. **CLEAR** arms on
+  the first tap and wipes the log on the second. The log lives in flash and
+  survives a restart (a log saved by the older 12-camera version is
+  converted, not lost); RADAR keeps logging Flock cameras in the background
+  while other screens are up. When a new camera is saved since you last
+  opened RADAR, a small cyan dot sits on the `[ RADAR ]` button, the
+  Settings row reads `N NEW >` instead of `N CAMS >`, and a NEW FLOCK CAM
+  toast names the pickup.
+- **MAP**. The compass-style picture of the logged cameras, in one of three
+  modes. **Virtual map** (no camera has a position yet): YOU in the middle,
+  range rings at 20, 40 and 60 metres, and a numbered pin for each camera;
+  its distance comes from the strongest signal ever heard (about 1 m at
+  -40 dBm, rising about 1.6x every 5 dB) and its bearing is hashed from the
+  camera's MAC address. **GPS map**: cameras heard while a GPS or phone fix
+  was known carry that position; when the board has a fix now, pins sit at
+  their real bearing and distance from YOU and the rings scale to fit
+  (60 m, 100 m, 200 m, 400 m ...). **GPS group**: cameras have positions
+  but the board has no fix now, so pins sit relative to the group's middle.
+  Tap a pin (or a LOGS row) to select it. The box underneath names the
+  camera, its MAC address, best signal, pickups and when it was last seen;
+  on the GPS map it gives the real distance and compass side (for example
+  `1.2 KM NE`), and while the camera is live with a different reading now
+  it shows BEST and NOW ranges side by side. **FIND** opens HUNT on the
+  selected camera (Bluetooth or WiFi as the camera was heard).
 
-Police radios are never saved; only Flock cameras go in the log. **BACK** is
-the arrow in the top-left corner. On the StickS3 the third button is FOB, so
-RADAR is a row at the top of Settings instead.
+RADAR reopens on the tab and camera it was last left on. Police radios are
+never saved; only Flock cameras go in the log. An alert card for a Flock
+camera that is already in the log gets a **RADAR** chip: one tap opens that
+camera on the map. **BACK** is the arrow in the top-left corner. On the
+StickS3 the third button is FOB, so RADAR is a row at the top of Settings
+instead.
+
+The serial console has `RADAR` (prints the camera log) and `RADAR CSV`
+(also writes it to the microSD card as `/sd/radar.csv`).
 
 ### Desk mode
 
@@ -1072,7 +1092,7 @@ None of this finds anything. All of it is why you leave him on.
 | **REPLAY INTRO** | Settings | Runs the first-boot walkthrough again, after asking |
 | **RESET STATS** | Settings → SYSTEM | Clears every detection total, after asking. Outfits earned by count lock again; ones you found stay yours |
 | **Regulars** | Automatic | A device seen on three different days gets a name, on its LOG row and when he greets it |
-| **RADAR** | `[ RADAR ]` on the main bar, or Settings → RADAR (not on the StickS3's bar) | The radar detector for Flock cameras and police radios, with the Flock camera log and its virtual map, [above](#radar) |
+| **RADAR** | `[ RADAR ]` on the main bar, or Settings → RADAR (not on the StickS3's bar) | The radar detector for Flock cameras and police radios, with the Flock camera log (24 cameras), the GPS/virtual map, FIND to hunt the selected camera and a RADAR chip on saved cameras' alert cards, [above](#radar) |
 | **TERMINAL MODE** | Settings | Swaps Squachy and the pets for a desktop of windows: a LOG you can sort by time, kind, device or signal (tap a heading, tap again to flip), the AIR graph, COUNTS by kind and the LATEST catch. Tap a picked line again, or LATEST, and its alert card opens; closing it goes back to the terminal. For when you just want a detector (it used to be BORING MODE) |
 | **DESK MODE** | Settings → DESK SETTINGS → OPEN DESK; its settings on the same page | The clock, [above](#desk-mode) |
 | **NEWSROOM** | Settings, at the top | The log as a newscast, with movie night every third episode and films and games from a microSD card, [above](#newsroom) |

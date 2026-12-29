@@ -186,9 +186,9 @@ private:
     // is where the blob is put.
     std::string serialize() const {
         std::string out;
-        // 1024 so a 512-byte blob (1024 hex characters) still fits a line:
-        // RADAR's Flock camera log is 392 bytes.
-        char line[1024];
+        // 2048 so a 976-byte blob (1952 hex characters) still fits a line:
+        // RADAR's Flock camera log.
+        char line[2048];
         for (auto& kv : _b)  { snprintf(line, sizeof(line), "b %s %d\n", kv.first.c_str(), kv.second ? 1 : 0);   out += line; }
         for (auto& kv : _u)  { snprintf(line, sizeof(line), "u %s %u\n", kv.first.c_str(), (unsigned)kv.second); out += line; }
         for (auto& kv : _ui) { snprintf(line, sizeof(line), "i %s %u\n", kv.first.c_str(), (unsigned)kv.second); out += line; }
@@ -212,9 +212,9 @@ private:
 
     void deserialize(const std::string& blob) {
         size_t pos = 0;
-        // 1024 so a 512-byte blob (1024 hex characters) still fits a line:
-        // RADAR's Flock camera log is 392 bytes.
-        char line[1024];
+        // 2048 so a 976-byte blob (1952 hex characters) still fits a line:
+        // RADAR's Flock camera log.
+        char line[2048];
         while (pos < blob.size()) {
             size_t nl = blob.find('\n', pos);
             if (nl == std::string::npos) nl = blob.size();

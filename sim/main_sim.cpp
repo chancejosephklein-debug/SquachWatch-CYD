@@ -328,7 +328,8 @@ static void usage() {
         "                    five Flock cams in the log, and their virtual map.\n"
         "                    SQUACHSIM_RADAR_TAB=0/1/2 picks SCAN / LOGS / MAP;\n"
         "                    SQUACHSIM_RADAR_SEL=n selects log row n (0 = newest) on the map;\n"
-        "                    SQUACHSIM_RADAR_EMPTY=1 renders the empty log and map\n"
+        "                    SQUACHSIM_RADAR_EMPTY=1 renders the empty log and map;\n"
+        "                    SQUACHSIM_RADAR_GPS=1/2 puts the cams on the GPS map (you / group).\n"
         "  myalerts          MY ALERTS with three patterns (SQUACHSIM_MYALERTS_EMPTY=1: none)\n"
         "  fieldguide        the CRYPTID FIELD GUIDE, nobody found yet; --pet 7 renders it with\n"
         "                    Mothman found (--pet 7 on clear puts him out; --outfit 20/21 his two)\n"
@@ -1317,12 +1318,24 @@ int main(int argc, char** argv) {
                 { { 0x00, 0x0C, 0x29, 0x5E, 0x3D, 0xA1 }, "Flock-MA-L",  -85, 1 },
                 { { 0xD4, 0x11, 0xD6, 0x02, 0x8B, 0x60 }, "Flock-Setup", -58, 3 },
             };
+            // SQUACHSIM_RADAR_GPS=1: each cam heard where it stands, the board's
+            // own (phone) fix fresh at the YOU point. =2: the same but the
+            // board has no fix, so the map shows the group instead.
+            const char* gpsMode = getenv("SQUACHSIM_RADAR_GPS");
+            static const int32_t DLAT[5] = { 12000, -8000, 20000, 45000, -30000 };
+            static const int32_t DLON[5] = { 2000, 15000, -21000, 30000, 38000 };
             for (uint8_t i = 0; i < 5; i++) {
                 // Oldest first, so the last one noted is the newest pickup.
-                const uint32_t when = now + 4000u + (uint32_t)i * 1800u;
+                uint32_t when = now + 4000u + (uint32_t)i * 1800u;
+                if (gpsMode) {
+                    const uint32_t at = gpsMode[0] == '2' ? now - 70000u + i * 20u : now - 2000u + i * 20u;
+                    Gnss::phone(277000000 + DLAT[i], -820000000 + DLON[i], 5, Clock::nowEpoch(), at);
+                    when = at + 5u;
+                }
                 for (uint8_t h = 0; h < CAMS[i].hits; h++)
                     Radar::note(CAMS[i].mac, CAMS[i].rssi, 2, 6, CAMS[i].label, when, true);
             }
+            if (gpsMode && gpsMode[0] == '1') Gnss::phone(277000000, -820000000, 5, Clock::nowEpoch(), now - 10u);
         }
         uiRadarInit(frame);
         if (const char* tb = getenv("SQUACHSIM_RADAR_TAB")) uiRadarSetTab((uint8_t)atoi(tb));

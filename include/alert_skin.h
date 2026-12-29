@@ -103,6 +103,7 @@ struct Card {
     const char* conf;
     uint8_t confLevel;  // 0 low, 1 medium, 2 high
     uint8_t queue;      // catches waiting behind this one
+    bool radar;         // in the RADAR log: draw the RADAR chip (one tap -> map)
     const char* btn[5];
     const char* hot[5]; // the hotkey labels (the buttons' own words)
     bool sunk[5];
@@ -124,6 +125,7 @@ void draw(TFT_eSPI& t, uint8_t id, const Card& c, uint32_t now, uint32_t openedA
 // Where the last draw() put things, in panel pixels. False before the first draw.
 bool buttonRect(uint8_t i, int& x, int& y, int& w, int& h);
 bool queueRect(int& x, int& y, int& w, int& h);
+bool radarRect(int& x, int& y, int& w, int& h);
 bool chipRect(uint8_t i, int& x, int& y, int& w, int& h);
 void forget();   // a new card: nothing drawn yet
 

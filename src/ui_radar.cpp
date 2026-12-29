@@ -5,7 +5,9 @@
 #include "clock.h"
 #include "privacy.h"
 #include "detection.h"
+#include "gnss.h"
 #include <Arduino.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace {
@@ -26,6 +28,67 @@ uint32_t s_now = 0;
 int      s_rowTop = 0, s_rowH = 24, s_visRows = 1;
 uint16_t s_pinX[Radar::MAX_CAMS], s_pinY[Radar::MAX_CAMS];
 bool     s_pinOk[Radar::MAX_CAMS];
+bool     s_findShown = false;
+int      s_findX = 0, s_findY = 0, s_findW = 0, s_findH = 0;
+
+// SCAN's smoothed signal for the strongest target: one average per second,
+// the last eight kept. CLOSER/FARTHER compares the last two seconds with the
+// two before them, so a single noisy reading no longer flips the word.
+uint8_t  s_avgMac[6];
+bool     s_avgUsed = false;
+uint32_t s_avgBucketAt = 0;
+int32_t  s_avgSum = 0;
+uint16_t s_avgN = 0;
+int8_t   s_avgHist[8];
+uint8_t  s_avgHn = 0, s_avgHi = 0;
+
+void avgReset() {
+    s_avgUsed = false;
+    s_avgBucketAt = 0;
+    s_avgSum = 0;
+    s_avgN = 0;
+    s_avgHn = 0;
+    s_avgHi = 0;
+}
+
+int avgDisp(const Detection& d, uint32_t now, bool feed, int& dtr) {
+    if (!s_avgUsed || memcmp(s_avgMac, d.mac, 6) != 0) {
+        s_avgUsed = true;
+        memcpy(s_avgMac, d.mac, 6);
+        s_avgBucketAt = now;
+        s_avgSum = d.rssi;
+        s_avgN = 1;
+        s_avgHn = 0;
+        s_avgHi = 0;
+        dtr = 0;
+        return d.rssi;
+    }
+    if (feed) {
+        while ((uint32_t)(now - s_avgBucketAt) >= 1000u) {
+            if (s_avgN) {
+                const int v = (int)((s_avgSum + s_avgN / 2) / s_avgN);
+                s_avgHist[s_avgHi] = (int8_t)v;
+                s_avgHi = (uint8_t)((s_avgHi + 1) % 8);
+                if (s_avgHn < 8) s_avgHn++;
+            }
+            s_avgBucketAt += 1000u;
+            s_avgSum = 0;
+            s_avgN = 0;
+        }
+        s_avgSum += d.rssi;
+        s_avgN++;
+    }
+    const int last = s_avgHn ? (int)s_avgHist[(s_avgHi + 7) % 8] : (int)d.rssi;
+    const int cur  = s_avgN ? (int)((s_avgSum + s_avgN / 2) / s_avgN) : last;
+    const int disp = s_avgHn ? (cur * 2 + last) / 3 : cur;
+    if (s_avgHn >= 4) {
+        auto h = [&](uint8_t back) { return (int)s_avgHist[(s_avgHi + 8 - back) % 8]; };
+        dtr = (h(1) + h(2)) / 2 - (h(3) + h(4)) / 2;
+    } else {
+        dtr = (int)d.rssi - (int)d.prevRssi;
+    }
+    return disp;
+}
 
 int selIndex() {
     if (!Radar::count()) return -1;
@@ -40,6 +103,13 @@ void selectIdx(int idx) {
     if (idx < 0 || idx >= (int)Radar::count()) return;
     memcpy(s_sel, Radar::at((uint8_t)idx)->mac, 6);
     s_selSet = true;
+    Radar::setLastSel(s_sel);
+}
+
+void setTab(uint8_t tab) {
+    if (tab > (uint8_t)RadarTab::MAP) tab = (uint8_t)RadarTab::SCAN;
+    s_tab = tab;
+    Radar::setLastTab(s_tab);
 }
 
 void clampScroll() {
@@ -123,7 +193,17 @@ int centeredLine(TFT_eSPI& t, int w, int y, const char* text, uint16_t col, bool
     return h;
 }
 
-void drawScan(TFT_eSPI& t, int w, int h, uint32_t now, const DetectionEngine& eng) {
+void distText(uint32_t m, char* b, size_t n) {
+    if (m >= 1000) snprintf(b, n, "%u.%u KM", (unsigned)(m / 1000), (unsigned)((m % 1000) / 100));
+    else           snprintf(b, n, "%u M", (unsigned)m);
+}
+
+const char* compass8(uint16_t deg) {
+    static const char* const W[8] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+    return W[((deg + 22u) / 45u) % 8u];
+}
+
+void drawScan(TFT_eSPI& t, int w, int h, uint32_t now, const DetectionEngine& eng, bool advance) {
     uint8_t flock = 0, police = 0;
     const Detection* best = nullptr;
     const Detection* list[12];
@@ -136,6 +216,7 @@ void drawScan(TFT_eSPI& t, int w, int h, uint32_t now, const DetectionEngine& en
         if (!best || d->rssi > best->rssi) best = d;
         if (nl < 12) list[nl++] = d;
     }
+    if (!best) avgReset();
 
     char count[28];
     snprintf(count, sizeof count, "FLOCK %u  POLICE %u", (unsigned)flock, (unsigned)police);
@@ -147,8 +228,12 @@ void drawScan(TFT_eSPI& t, int w, int h, uint32_t now, const DetectionEngine& en
     const int top = contentTop();
     const int bot = bar.y - 4;
 
+    // The strongest target's smoothed reading and its trend over a few
+    // seconds, so noise alone does not move the number or flip the word.
+    int dtr = 0;
+    const int disp = best ? avgDisp(*best, now, advance, dtr) : 0;
     const bool isFlock = best && Radar::isFlockTarget(best->type);
-    const int bars = best ? barsFor(best->rssi) : 0;
+    const int bars = best ? barsFor((int8_t)disp) : 0;
     const uint16_t sc = best ? (isFlock ? Theme::CYAN : Theme::RED) : Theme::GREEN;
 
     // Status band: target class and band word on the left, five-bar meter on
@@ -208,8 +293,9 @@ void drawScan(TFT_eSPI& t, int w, int h, uint32_t now, const DetectionEngine& en
         const bool pulse = ((now / 300) & 1u) != 0;
         for (uint8_t i = 0; i < nl; i++) {
             const Detection* d = list[i];
-            const int b = barsFor(d->rssi);
-            int level = (int)d->rssi + 95;
+            const int rr0 = (d == best) ? disp : (int)d->rssi;
+            const int b = barsFor((int8_t)rr0);
+            int level = rr0 + 95;
             if (level < 0) level = 0;
             if (level > 55) level = 55;
             int rr = R * (90 - level * 72 / 55) / 100;
@@ -232,14 +318,13 @@ void drawScan(TFT_eSPI& t, int w, int h, uint32_t now, const DetectionEngine& en
     int y = infoTop + (big ? 3 : 2);
     char l1[44], l2[52];
     if (best) {
-        const int dtr = (int)best->rssi - (int)best->prevRssi;
         const char* trend = dtr >= 3 ? "CLOSER" : dtr <= -3 ? "FARTHER" : "STEADY";
         const char* nm = vendorText(*best);
         char nmBuf[16];
         const char* pn = Privacy::name(nm[0] ? nm : detectionTypeName(best->type), nmBuf, sizeof nmBuf);
-        if (isFlock) snprintf(l1, sizeof l1, "FLOCK  %d dBm  %s", (int)best->rssi, bandWordFor(bars));
-        else         snprintf(l1, sizeof l1, "POLICE %s  %d dBm", detectionTypeName(best->type), (int)best->rssi);
-        snprintf(l2, sizeof l2, "%s  ~%u M  %s", pn, (unsigned)Radar::rangeM(best->rssi), trend);
+        if (isFlock) snprintf(l1, sizeof l1, "FLOCK  %d dBm  %s", disp, bandWordFor(bars));
+        else         snprintf(l1, sizeof l1, "POLICE %s  %d dBm", detectionTypeName(best->type), disp);
+        snprintf(l2, sizeof l2, "%s  ~%u M  %s", pn, (unsigned)Radar::rangeM((int8_t)disp), trend);
         centeredLine(t, w, y, l1, sc, big);
         y += linePitch;
         centeredLine(t, w, y, l2, Theme::WHITE, big);
@@ -354,15 +439,49 @@ void drawLogs(TFT_eSPI& t, int w, int h) {
         Theme::drawScrollbar(t, w - 5, s_rowTop, s_visRows * s_rowH, n, s_visRows, s_scroll);
 }
 
-void drawMap(TFT_eSPI& t, int w, int h) {
+void drawMap(TFT_eSPI& t, int w, int h, uint32_t now) {
     const int n = Radar::count();
     const int sel = selIndex();
     for (int i = 0; i < Radar::MAX_CAMS; i++) s_pinOk[i] = false;
+    s_findShown = false;
 
-    drawHeading(t, w, "FLOCK CAM MAP", n ? "VIRTUAL MAP" : "NO CAMS", Theme::W95_LIGHT);
+    // Where things really are: the board's own fix (or the phone's) and the
+    // cameras heard with a fix.
+    const bool curFix = Gnss::fresh(now);
+    int32_t youLat = 0, youLon = 0;
+    uint8_t posN = 0;
+    double sumLat = 0, sumLon = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        const Radar::Cam* c = Radar::at(i);
+        if (!Radar::hasPos(*c)) continue;
+        posN++;
+        sumLat += (double)c->lat7;
+        sumLon += (double)c->lon7;
+    }
+    const int mode = posN == 0 ? 0 : (curFix ? 2 : 1);   // 0 virtual, 1 group, 2 GPS from YOU
+    if (curFix) { youLat = Gnss::fix().lat7; youLon = Gnss::fix().lon7; }
+    int32_t cLat = youLat, cLon = youLon;
+    if (mode == 1 && posN) {
+        cLat = (int32_t)(sumLat / posN);
+        cLon = (int32_t)(sumLon / posN);
+    }
+    uint32_t scale = Radar::MAX_RANGE_M;
+    if (mode != 0) {
+        uint32_t far = 0;
+        for (uint8_t i = 0; i < n; i++) {
+            const Radar::Cam* c = Radar::at(i);
+            if (!Radar::hasPos(*c)) continue;
+            const uint32_t d = Radar::geoDistM(cLat, cLon, c->lat7, c->lon7);
+            if (d > far) far = d;
+        }
+        scale = Radar::niceRangeM(far);
+    }
+    const char* headR = n == 0 ? "NO CAMS" : mode == 2 ? "GPS MAP" : mode == 1 ? "GPS GROUP" : "VIRTUAL MAP";
+    drawHeading(t, w, "FLOCK CAM MAP", headR, Theme::W95_LIGHT);
 
     const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
     const bool big = Theme::large();
+    const bool tiny = Theme::compact();
     const int bodyH = big ? 16 : 8;
     const int linePitch = bodyH + (big ? 4 : 3);
     const int infoH = 2 * linePitch + (big ? 6 : 4);
@@ -389,36 +508,53 @@ void drawMap(TFT_eSPI& t, int w, int h) {
     for (int gx = cx - R; gx <= cx + R; gx += step) t.drawFastVLine(gx, cy - R, 2 * R + 1, grid);
     for (int gy = cy - R; gy <= cy + R; gy += step) t.drawFastHLine(cx - R, gy, 2 * R + 1, grid);
 
-    // Rings: 20, 40 and 60 m.
+    // Rings: 20, 40 and 60 m on the virtual map; a third of the scale on GPS.
     const uint16_t ring = Theme::blend(Theme::CYAN, mapBg, 120);
     for (int k = 1; k <= 3; k++) t.drawCircle(cx, cy, R * k / 3, ring);
 
-    // YOU at the centre.
+    // The centre: YOU when the board knows where it is; the group's middle
+    // when it only has the cameras' own positions.
     t.fillCircle(cx, cy, 3, Theme::GREEN);
     t.drawCircle(cx, cy, 6, Theme::blend(Theme::GREEN, mapBg, 110));
     if (areaH >= 70) {
+        const char* cl = mode == 1 ? "GROUP" : "YOU";
         t.setTextFont(1);
         t.setTextSize(1);
-        const int tw = t.textWidth("YOU");
+        const int tw = t.textWidth(cl);
         t.fillRect(cx - tw / 2 - 2, cy + 9, tw + 4, 9, mapBg);
         t.setTextColor(Theme::GREEN, mapBg);
         t.setCursor(cx - tw / 2, cy + 10);
-        t.print("YOU");
+        t.print(cl);
     }
 
-    // Camera pins: radius from the best RSSI, bearing hashed from the MAC.
-    // The selected pin is drawn last so its ring sits on top of any cluster.
+    // Camera pins. With a position (and a fix or a group) the pin is at its
+    // real bearing and distance; otherwise the virtual map's radius from the
+    // best signal and a bearing hashed from the MAC. The selected pin is
+    // drawn last so its ring sits on top of any cluster.
     auto drawPin = [&](uint8_t i) {
         const Radar::Cam* c = Radar::at(i);
-        int m = (int)Radar::rangeM(c->bestRssi);
-        if (m < 1) m = 1;
-        if (m > Radar::MAX_RANGE_M) m = Radar::MAX_RANGE_M;
-        int rr = (int)((uint32_t)R * (uint32_t)m * 94u / (100u * Radar::MAX_RANGE_M));
-        if (rr < 8) rr = 8;
-        if (rr > R - 3) rr = R - 3;
-        const uint16_t a = (uint16_t)((uint32_t)Radar::bearingDeg(c->mac) * 65536u / 360u);
-        const int px = cx + (Theme::isin256(a) * rr) / 256;
-        const int py = cy - (Theme::isin256((uint16_t)(a + 16384u)) * rr) / 256;
+        int px, py;
+        if (mode != 0 && Radar::hasPos(*c)) {
+            const uint32_t m = Radar::geoDistM(cLat, cLon, c->lat7, c->lon7);
+            const uint16_t a = (uint16_t)((uint32_t)Radar::geoBearingDeg(cLat, cLon, c->lat7, c->lon7) * 65536u / 360u);
+            uint32_t mm = m;
+            if (mm > scale) mm = scale;
+            int rr = (int)((uint32_t)R * mm * 94u / (100u * scale));
+            if (rr < 8) rr = 8;
+            if (rr > R - 3) rr = R - 3;
+            px = cx + (Theme::isin256(a) * rr) / 256;
+            py = cy - (Theme::isin256((uint16_t)(a + 16384u)) * rr) / 256;
+        } else {
+            int m = (int)Radar::rangeM(c->bestRssi);
+            if (m < 1) m = 1;
+            if (m > Radar::MAX_RANGE_M) m = Radar::MAX_RANGE_M;
+            int rr = (int)((uint32_t)R * (uint32_t)m * 94u / (100u * Radar::MAX_RANGE_M));
+            if (rr < 8) rr = 8;
+            if (rr > R - 3) rr = R - 3;
+            const uint16_t a = (uint16_t)((uint32_t)Radar::bearingDeg(c->mac) * 65536u / 360u);
+            px = cx + (Theme::isin256(a) * rr) / 256;
+            py = cy - (Theme::isin256((uint16_t)(a + 16384u)) * rr) / 256;
+        }
         s_pinX[i] = (uint16_t)px;
         s_pinY[i] = (uint16_t)py;
         s_pinOk[i] = true;
@@ -455,18 +591,41 @@ void drawMap(TFT_eSPI& t, int w, int h) {
         t.setTextSize(1);
         t.setTextColor(Theme::W95_LIGHT, mapBg);
         const int ty = my + mh - capH + (capH - 8) / 2;
+        char capL[34];
+        if (mode == 0) {
+            snprintf(capL, sizeof capL, "RINGS 20/40/60 M");
+        } else {
+            const uint32_t r = scale / 3;
+            if (r >= 1000)
+                snprintf(capL, sizeof capL, "RINGS %.1f/%.1f/%.1f KM", r / 1000.0, 2 * r / 1000.0, 3 * r / 1000.0);
+            else
+                snprintf(capL, sizeof capL, "RINGS %u/%u/%u M", (unsigned)r, (unsigned)(2 * r), (unsigned)(3 * r));
+        }
+        const char* capR = mode == 2 ? "RANGE FROM GPS" : mode == 1 ? "NO FIX HERE" : "RANGE FROM SIGNAL";
+        // Keep them apart on the narrow panels: drop the right-hand note.
+        const int lw = t.textWidth(capL), rw = t.textWidth(capR);
         t.setCursor(mx + 5, ty);
-        t.print("RINGS 20/40/60 M");
-        const char* r = "RANGE FROM SIGNAL";
-        t.setCursor(mx + mw - 5 - t.textWidth(r), ty);
-        t.print(r);
+        t.print(capL);
+        if (lw + rw + 16 <= mw) {
+            t.setCursor(mx + mw - 5 - rw, ty);
+            t.print(capR);
+        }
     }
 
-    // Info panel under the map.
+    // Info panel under the map, with FIND on its right when there is a pick.
     const int iy = my + mh + 4;
     t.fillRect(mx, iy, mw, infoH, Theme::BG);
     t.drawRoundRect(mx, iy, mw, infoH, 3, Theme::PURPLE);
-    char l1[44], l2[56];
+    const int fw = big ? 62 : 46;
+    const int fh = infoH - 6;
+    const int fx = mx + mw - fw - 4;
+    const int fy = iy + 3;
+    const int twMax = mw - fw - 14;   // text stops short of FIND
+    if (n > 0 && sel >= 0) {
+        s_findX = fx; s_findY = fy; s_findW = fw; s_findH = fh; s_findShown = true;
+    }
+    char l1[44], l2[64], l2s[44];
+    l2s[0] = 0;   // the short wording when the long line would run under FIND
     uint16_t c1 = Theme::W95_LIGHT, c2 = Theme::W95_LIGHT;
     if (n && sel >= 0) {
         const Radar::Cam* c = Radar::at((uint8_t)sel);
@@ -477,13 +636,31 @@ void drawMap(TFT_eSPI& t, int w, int h) {
         Privacy::mac(mac, sizeof mac, c->mac);
         if (c->lastSeen) Clock::formatEpochStamp(c->lastSeen, when, sizeof when);
         else             snprintf(when, sizeof when, "NO CLOCK");
-        // The 135-row screens have no room for the time as well: MAC, range
-        // and pickups only, so the line never spills the panel.
-        if (Theme::compact())
-            snprintf(l2, sizeof l2, "%s ~%uM %uX", mac, (unsigned)Radar::rangeM(c->bestRssi), (unsigned)c->hits);
-        else
-            snprintf(l2, sizeof l2, "%s  ~%u M  %uX  %s", mac, (unsigned)Radar::rangeM(c->bestRssi),
-                     (unsigned)c->hits, when);
+        const bool live = Radar::isLive((uint8_t)sel);
+        const unsigned bestM = Radar::rangeM(c->bestRssi);
+        const unsigned nowM  = Radar::rangeM(c->lastRssi);
+        const bool gpsHere = mode == 2 && Radar::hasPos(*c);
+        if (gpsHere) {
+            // Where it is from here, for real: distance and compass side.
+            const uint32_t d = Radar::geoDistM(youLat, youLon, c->lat7, c->lon7);
+            const uint16_t b = Radar::geoBearingDeg(youLat, youLon, c->lat7, c->lon7);
+            char ds[12]; distText(d, ds, sizeof ds);
+            snprintf(l2s, sizeof l2s, "%s %s  %uX", ds, compass8(b), (unsigned)c->hits);
+            if (tiny) snprintf(l2, sizeof l2, "%s", l2s);
+            else      snprintf(l2, sizeof l2, "%s  %s %s  %uX  %s", mac, ds, compass8(b),
+                               (unsigned)c->hits, when);
+        } else if (live && c->lastRssi != c->bestRssi) {
+            // Now against best: the pin sits at the best, the reading moves.
+            snprintf(l2s, sizeof l2s, "BEST ~%uM NOW ~%uM %uX", bestM, nowM, (unsigned)c->hits);
+            if (tiny) snprintf(l2, sizeof l2, "BEST ~%uM NOW ~%uM", bestM, nowM);
+            else      snprintf(l2, sizeof l2, "%s  BEST ~%u M  NOW ~%u M  %uX  %s", mac, bestM, nowM,
+                               (unsigned)c->hits, when);
+        } else if (tiny) {
+            snprintf(l2, sizeof l2, "%s ~%uM %uX", mac, bestM, (unsigned)c->hits);
+        } else {
+            snprintf(l2, sizeof l2, "%s  ~%u M  %uX  %s", mac, bestM, (unsigned)c->hits, when);
+            snprintf(l2s, sizeof l2s, "%s  ~%u M  %uX", mac, bestM, (unsigned)c->hits);
+        }
         c1 = Theme::AMBER;
         c2 = Theme::WHITE;
     } else {
@@ -491,14 +668,16 @@ void drawMap(TFT_eSPI& t, int w, int h) {
         snprintf(l2, sizeof l2, "SCAN SAVES FLOCK CAMS TO LOGS");
         c1 = Theme::CYAN;
     }
-    // Long lines drop a step down to the small face rather than spill out.
+    // Long lines take the short wording, then drop a step down to the small
+    // face, rather than spill under FIND or off the panel edge.
     if (big) Theme::bodyFontOn(t); else { t.setTextFont(1); t.setTextSize(1); }
+    if (t.textWidth(l2) > twMax && l2s[0]) snprintf(l2, sizeof l2, "%s", l2s);
     t.setTextColor(c1, Theme::BG);
     t.setCursor(mx + 6, iy + (big ? 3 : 2));
     t.print(l1);
     t.setTextColor(c2, Theme::BG);
     const int y2 = iy + (big ? 3 : 2) + linePitch;
-    if (t.textWidth(l2) > mw - 12) {
+    if (t.textWidth(l2) > twMax) {
         Theme::bodyFontOff(t);
         t.setTextFont(1); t.setTextSize(1);
         t.setCursor(mx + 6, y2 + (big ? 6 : 2));
@@ -507,28 +686,34 @@ void drawMap(TFT_eSPI& t, int w, int h) {
     }
     t.print(l2);
     Theme::bodyFontOff(t);
+    if (s_findShown) Theme::drawButton(t, fx, fy, fw, fh, big ? "[ FIND ]" : "FIND", false);
 }
 
 }  // namespace
 
 void uiRadarInit(TFT_eSPI& t) {
-    s_tab = 0;
-    s_selSet = false;
-    memset(s_sel, 0, sizeof s_sel);
+    s_tab = Radar::lastTab();
+    if (s_tab > (uint8_t)RadarTab::MAP) s_tab = 0;
+    s_selSet = Radar::lastSel(s_sel);
+    if (!s_selSet) memset(s_sel, 0, sizeof s_sel);
     s_clearArmed = false;
     s_scroll = 0;
     s_now = 0;
     s_rowTop = 0;
     s_rowH = 24;
     s_visRows = 1;
+    s_findShown = false;
+    avgReset();
     for (int i = 0; i < Radar::MAX_CAMS; i++) s_pinOk[i] = false;
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
 }
 
-void uiRadarSetTab(uint8_t tab) { s_tab = tab > (uint8_t)RadarTab::MAP ? (uint8_t)RadarTab::MAP : tab; }
+void uiRadarSetTab(uint8_t tab) { setTab(tab); }
 uint8_t uiRadarTab() { return s_tab; }
 
 void uiRadarSelect(uint8_t idx) { selectIdx((int)idx); }
+
+int8_t uiRadarSelected() { return (int8_t)selIndex(); }
 
 void uiRadarScroll(int delta) {
     if (s_tab != (uint8_t)RadarTab::LOGS) return;
@@ -560,8 +745,8 @@ void uiRadarTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng, bool adv
 
     switch (s_tab) {
         case (uint8_t)RadarTab::LOGS: drawLogs(t, w, h); break;
-        case (uint8_t)RadarTab::MAP:  drawMap(t, w, h);  break;
-        default:                      drawScan(t, w, h, now, eng); break;
+        case (uint8_t)RadarTab::MAP:  drawMap(t, w, h, now);  break;
+        default:                      drawScan(t, w, h, now, eng, advance); break;
     }
 
     const Theme::ButtonBarGeom bar = Theme::computeButtonBar(w, h);
@@ -575,9 +760,9 @@ RadarTap uiRadarHitTest(int x, int y, int screenW, int screenH) {
 
     const Theme::ButtonBarGeom bar = Theme::computeButtonBar(screenW, screenH);
     if (y >= bar.y && y < bar.y + bar.h) {
-        if (x >= bar.x[2])      s_tab = (uint8_t)RadarTab::MAP;
-        else if (x >= bar.x[1]) s_tab = (uint8_t)RadarTab::LOGS;
-        else                    s_tab = (uint8_t)RadarTab::SCAN;
+        if (x >= bar.x[2])      setTab((uint8_t)RadarTab::MAP);
+        else if (x >= bar.x[1]) setTab((uint8_t)RadarTab::LOGS);
+        else                    setTab((uint8_t)RadarTab::SCAN);
         s_clearArmed = false;
         return RadarTap::HANDLED;
     }
@@ -600,11 +785,14 @@ RadarTap uiRadarHitTest(int x, int y, int screenW, int screenH) {
         const int8_t idx = uiRadarRowAt(x, y, screenW, screenH);
         if (idx >= 0) {
             selectIdx(idx);
-            s_tab = (uint8_t)RadarTab::MAP;
+            setTab((uint8_t)RadarTab::MAP);
             s_clearArmed = false;
             return RadarTap::HANDLED;
         }
     } else if (s_tab == (uint8_t)RadarTab::MAP) {
+        if (s_findShown && Radar::count() && x >= s_findX && x < s_findX + s_findW &&
+            y >= s_findY && y < s_findY + s_findH)
+            return RadarTap::FIND;
         int best = -1, bestD = 18 * 18;
         for (uint8_t i = 0; i < Radar::count(); i++) {
             if (!s_pinOk[i]) continue;
@@ -622,6 +810,12 @@ RadarTap uiRadarHitTest(int x, int y, int screenW, int screenH) {
 
 bool uiRadarBackRect(int16_t& x, int16_t& y, int16_t& w, int16_t& h) {
     x = 0; y = 0; w = (int16_t)BACK_W; h = (int16_t)BACK_H;
+    return true;
+}
+
+bool uiRadarFindRect(int16_t& x, int16_t& y, int16_t& w, int16_t& h) {
+    if (!s_findShown) return false;
+    x = (int16_t)s_findX; y = (int16_t)s_findY; w = (int16_t)s_findW; h = (int16_t)s_findH;
     return true;
 }
 
@@ -643,6 +837,9 @@ uint8_t uiRadarStopRects(TFT_eSPI& t, int16_t* rx, int16_t* ry, int16_t* rw, int
         for (int row = 0; row < s_visRows && (int)s_scroll + row < (int)Radar::count(); row++)
             add(6, s_rowTop + row * s_rowH, w - 12, s_rowH);
     } else if (s_tab == (uint8_t)RadarTab::MAP) {
+        // FIND first: with 24 pins on a 36-stop cursor list it must not be
+        // the one that falls off the end.
+        if (s_findShown) add(s_findX, s_findY, s_findW, s_findH);
         for (uint8_t i = 0; i < Radar::count(); i++)
             if (s_pinOk[i]) add((int)s_pinX[i] - 12, (int)s_pinY[i] - 12, 24, 24);
     }

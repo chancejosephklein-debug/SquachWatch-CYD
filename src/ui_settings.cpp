@@ -2250,7 +2250,9 @@ static void rowContent(SettingsRow r, const DetectionEngine& eng, char* valBuf, 
         case SettingsRow::RADAR: {
             label = "RADAR";
             static char radarVal[16];
-            snprintf(radarVal, sizeof radarVal, "%u CAMS >", (unsigned)Radar::count());
+            // New cameras waiting show first: the count is still one tap away.
+            if (Radar::unseen()) snprintf(radarVal, sizeof radarVal, "%u NEW >", (unsigned)Radar::unseen());
+            else                 snprintf(radarVal, sizeof radarVal, "%u CAMS >", (unsigned)Radar::count());
             value = radarVal;
             break;
         }

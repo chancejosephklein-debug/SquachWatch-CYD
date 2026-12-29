@@ -104,3 +104,14 @@ void SdLog::tick() {
         if (day != _day || _filename[0] == '\0') openDaily();
     }
 }
+
+bool SdLog::writeText(const char* name, const char* text) {
+    if (!_ready || !name || !*name || !text) return false;
+    const std::string path = join(logDir(), name);
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const size_t n = strlen(text);
+    const bool ok = fwrite(text, 1, n, f) == n;
+    fclose(f);
+    return ok;
+}

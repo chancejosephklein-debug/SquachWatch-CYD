@@ -1852,7 +1852,7 @@ static uint32_t       s_stickShownAt = 0;       // the cursor shows for a while 
 static bool           s_stickHome = false;      // KEY2 held: loop() goes home
 static int8_t         s_stickDrag = 0;          // a scripted drag under way: +1 down the list, -1 up
 static uint8_t        s_stickDragStep = 0;
-static const uint8_t  STICK_STOPS_MAX = 24;
+static const uint8_t  STICK_STOPS_MAX = 36;   // RADAR's map: back + bar + 24 pins + FIND
 
 // What is under a point on a list screen, as that screen's own hit test
 // sees it, or -1. The stops are found by sweeping this over the screen, so
@@ -2906,6 +2906,7 @@ static int stickRegionId(int x, int y) {
             if (s_infoPending) return -1;
             const int chipHit = uiAlertHitSnoozeChip(x, y, w, h);
             if (chipHit >= 0)                   return 9407 + chipHit;
+            if (uiAlertHitRadar(x, y, w, h))    return 9412;   // clear of the snooze chips (9407..9410)
             if (uiAlertHitSnooze(x, y, w, h))   return 9400;
             if (uiAlertHitHunt(x, y, w, h))     return 9401;
             if (uiAlertHitMoreInfo(x, y, w, h)) return 9402;
@@ -4721,6 +4722,12 @@ static void enterAlert(const Detection& d) {
     // worked, which is presumably why nobody noticed the banner was missing.
     s_infoPending = false;
     uiAlertInit(*canvas, d);
+    // RADAR: a fresh Flock catch is saved now, as the scan would a moment
+    // later, and any Flock already in the camera log gets the RADAR chip.
+    if (d.type == DetectionType::FLOCK) {
+        if (d.active && !d.restored && (uint32_t)(millis() - d.lastSeen) < 1500u) Radar::observe(d, millis());
+        uiAlertSetRadar(Radar::find(d.mac) >= 0);
+    }
 #if defined(CYD_GPS)
     // Only for a live catch with a fresh fix: a card opened later from
     // NEARBY shows no place, because the board may have moved since.
@@ -5096,12 +5103,14 @@ static void enterStats() {
 
 // RADAR: the live scan for Flock cameras and police radios, the Flock camera
 // log and its map. It took the main bar's third slot over from MODE. `tab`
-// picks the view it opens on (RadarTab: 0 scan, 1 logs, 2 map).
-static void enterRadar(uint8_t tab = 0) {
+// picks the view it opens on (RadarTab: 0 scan, 1 logs, 2 map); -1 opens the
+// one it was last left on. Opening RADAR clears the NEW mark.
+static void enterRadar(int tab = -1) {
     state = AppState::RADAR;
     transitionStart = millis();
     uiRadarInit(*canvas);
-    uiRadarSetTab(tab);
+    if (tab >= 0) uiRadarSetTab((uint8_t)tab);
+    Radar::markSeen();
 }
 
 static void enterDex() {
@@ -10010,6 +10019,21 @@ void loop() {
     Bingo::tick(now);
     FieldStats::tick(now);
     Radar::tick(engine, now);
+    // A new Flock camera in the log is announced once: the [ RADAR ] dot is
+    // there until RADAR is opened. While RADAR is open the camera is already
+    // on its list, so it only clears the mark. On screens that never draw a
+    // toast (ALERT, HUNT, ...) the pickup waits for the next toast screen.
+    if (state == AppState::RADAR) {
+        Radar::markSeen();
+    } else if (state == AppState::CLEAR || state == AppState::LOG || state == AppState::RAWSCAN ||
+               state == AppState::SECURITY || state == AppState::DESK || state == AppState::SIGNAL) {
+        if (const uint8_t fresh = Radar::takeNew()) {
+            char sub[40];
+            if (fresh == 1) snprintf(sub, sizeof sub, "Saved to the RADAR log (now %u)", (unsigned)Radar::count());
+            else            snprintf(sub, sizeof sub, "%u saved to the RADAR log (now %u)", (unsigned)fresh, (unsigned)Radar::count());
+            Theme::showToast(fresh == 1 ? "NEW FLOCK CAM" : "NEW FLOCK CAMS", sub, Theme::CYAN, 2200);
+        }
+    }
     Dex::tick(now);
     Regulars::tick(now);
     {
@@ -11317,9 +11341,22 @@ void loop() {
             if (touchJustUp && gestureActive) {
                 if (!gestureMoved && now - gestureDownMs <= TAP_MAX_MS) {
                     lastTouch = now;
-                    if (uiRadarHitTest(gestureStartX, gestureStartY, tft.width(), tft.height()) == RadarTap::BACK) {
+                    const RadarTap rt = uiRadarHitTest(gestureStartX, gestureStartY, tft.width(), tft.height());
+                    if (rt == RadarTap::BACK) {
                         if (s_settingsTrip) enterSettings();   // as BINGO: back where it was opened
                         else                goHome();
+                    } else if (rt == RadarTap::FIND) {
+                        // FIND: walk to the selected camera with the HUNT
+                        // screen's live gauge (same calls the alert's HUNT
+                        // button makes; channel 0 is Bluetooth).
+                        const int8_t ri = uiRadarSelected();
+                        if (ri >= 0) {
+                            const Radar::Cam* c = Radar::at((uint8_t)ri);
+                            const char* lbl = c->label[0] ? c->label : "FLOCK";
+                            if (c->channel == 0) engine.huntBle(c->mac, lbl);
+                            else                 engine.huntWifi(c->mac, lbl);
+                            enterHunt();
+                        }
                     }
                 }
                 gestureActive = false;
@@ -12118,6 +12155,16 @@ void loop() {
                     s_infoShowingPrimer  = !Settings::infoPrimerShown();
                     s_infoPending        = true;
                     s_infoArmed          = false;
+                } else if (uiAlertHitRadar(tp.x, tp.y, tft.width(), tft.height())) {
+                    // The saved Flock camera on its map. Leaving through RADAR
+                    // is still acknowledging this alert.
+                    const int8_t ri = Radar::find(s_alertMac);
+                    if (!s_alertByHand) squachyCatch(lastAlertType, s_alertMac, lastAlertHits, lastAlertRssi, lastAlertConf);
+                    s_alertByHand = false;
+                    s_queueN = 0;
+                    enterRadar((int)RadarTab::MAP);
+                    if (ri >= 0) uiRadarSelect((uint8_t)ri);
+                    lastTouch = now;
 #if SQW_RING
                 } else if (uiAlertHitRing(tp.x, tp.y, tft.width(), tft.height())) {
                     // The card stays up while the tracker is asked to beep,

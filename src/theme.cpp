@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "security.h"
 #include "alley_bg.h"
+#include "radar.h"      // the [ RADAR ] button's unseen dot
 #include <new>
 #include <type_traits>
 
@@ -953,6 +954,13 @@ void drawButtonBar(TFT_eSPI& t, ButtonId highlighted, ButtonBarMode mode) {
                mode == ButtonBarMode::LOG ? (s_logClearArmed ? "[ SURE? ]" : "[ CLR ]") : "[ RADAR ]",
 #endif
                highlighted == ButtonId::CLR);
+#if !defined(STICKS3)
+    // A small cyan dot in the corner while new Flock cameras wait in the log.
+    if (mode == ButtonBarMode::MAIN && Radar::unseen()) {
+        const int dx = g.x[2] + g.w[2] - 8, dy = g.y + 5;
+        t.fillCircle(dx, dy, 2, Theme::CYAN);
+    }
+#endif
 }
 
 ButtonId hitTestButtonBar(int x, int y, int screenW, int screenH) {

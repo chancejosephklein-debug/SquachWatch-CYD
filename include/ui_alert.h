@@ -63,6 +63,11 @@ bool uiAlertRingCentre(int screenW, int screenH, int& cx, int& cy);
 void uiAlertSetRinging(bool on);
 // The +N MORE chip, when a queue is showing.
 bool uiAlertHitQueue(int x, int y, int screenW, int screenH);
+// A Flock camera already in the RADAR log gets a RADAR chip in the header;
+// a tap opens that camera on the map. uiAlertHitRadar() answers only when
+// the chip was drawn (wide enough card, not a skinned or preview card).
+void uiAlertSetRadar(bool saved);
+bool uiAlertHitRadar(int x, int y, int screenW, int screenH);
 // While the snooze chips are up: which one (0..3) a tap landed on, or -1.
 int  uiAlertHitSnoozeChip(int x, int y, int screenW, int screenH);
 // The key-cursor stops (StickS3, Cardputer, the T-Deck's trackball): the

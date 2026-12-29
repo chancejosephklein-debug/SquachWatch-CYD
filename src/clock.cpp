@@ -31,6 +31,7 @@ void consoleFrameShot();     // main.cpp: SENSE SHOT
 #include "encounters.h"    // ENCOUNTER <n>, for the bench
 #include "crowd_bench.h"
 #include "blackbox.h"    // BLACKBOX dumps it
+#include "radar.h"       // RADAR / RADAR CSV: the Flock camera log
 #include "pet.h"         // YETI DISCO / YETI FLOSS
 #include "ota_core.h"    // VERTEST, on bench builds
 #include "frame_push.h"  // PUSH, the frame-push switch
@@ -1094,6 +1095,10 @@ void pollSerial() {
             }
         } else if (strncasecmp(line, "BLACKBOX", 8) == 0) {
             BlackBox::dump();
+        } else if (strncasecmp(line, "RADAR", 5) == 0) {
+            // RADAR prints the Flock camera log; RADAR CSV also writes it to
+            // the SD card as radar.csv (a snapshot, replacing the last one).
+            Radar::console(line);
         } else if (strncasecmp(line, "LOG", 3) == 0) {
             logDump();
 #if defined(ARDUINO_ARCH_ESP32)

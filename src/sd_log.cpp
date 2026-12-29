@@ -390,6 +390,26 @@ bool SdLog::resume() {
     return ok;
 }
 
+bool SdLog::writeText(const char* name, const char* text) {
+    if (!_ready || !name || !*name || !text) return false;
+    char path[56];
+    snprintf(path, sizeof path, "/sd/%s", name);
+    const bool parked = Theater::reelPark ? Theater::reelPark() : false;
+    FramePush::busLock();
+    const int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        FramePush::busUnlock();
+        if (parked) Theater::reelUnpark();
+        return false;
+    }
+    const size_t n = strlen(text);
+    const ssize_t w = ::write(fd, text, n);
+    ::close(fd);
+    FramePush::busUnlock();
+    if (parked) Theater::reelUnpark();
+    return w >= 0 && (size_t)w == n;
+}
+
 void SdLog::wipe() {
     // A wipe while the card is let go (the duress PIN during HUMAN SENSING)
     // mounts it first: the history it must erase is still on the card.

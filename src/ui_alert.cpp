@@ -93,6 +93,9 @@ static uint32_t s_queueAt = 0;     // when the last catch joined the queue, for 
 static bool     s_preview = false; // ALERT CARD's PREVIEW
 static bool     s_skinned = false; // the last frame was drawn by a skin: taps go by its rects
 static bool     s_byHand = false;  // opened from a LOG row: HUNT takes SNOOZE's slot on a tracker
+static bool     s_radarSaved = false;   // a Flock camera in the RADAR log: the RADAR chip
+static bool     s_radarDrawn = false;
+static int      s_radarX = 0, s_radarY = 0, s_radarW = 0, s_radarH = 0;
 static int      browseH(int h);    // the style browser's strip, further down
 static void     drawBrowseStrip(TFT_eSPI& t, int w, int h);
 static void     ownerRowText(char* out, size_t n);   // the OWNER fact row, further down
@@ -107,6 +110,7 @@ void uiAlertSetSpam(bool spam, uint16_t fakes) { s_spam = spam; s_spamFakes = fa
 void uiAlertSetQueue(uint8_t n)       { if (n > s_queue) s_queueAt = millis(); s_queue = n; }
 void uiAlertSetPreview(bool on)       { s_preview = on; }
 void uiAlertSetByHand(bool on)        { s_byHand = on; }
+void uiAlertSetRadar(bool saved)      { s_radarSaved = saved; }
 bool uiAlertPreviewing()              { return s_preview; }
 void uiAlertSetFrame(uint8_t* buf, int w, int h) { AlertSkin::setFrame(buf, w, h); }
 void uiAlertSetSnoozePicking(bool on) { s_picking = on; }
@@ -139,6 +143,8 @@ void uiAlertInit(TFT_eSPI& t, const Detection& d) {
     s_preview = false;
     s_skinned = false;
     s_byHand = false;
+    s_radarSaved = false;
+    s_radarDrawn = false;
     AlertSkin::forget();
     t.fillRect(0, 0, t.width(), t.height(), Theme::BG);
 }
@@ -221,6 +227,16 @@ bool uiAlertHitQueue(int x, int y, int w, int h) {
     int bx, by, bw, bh; queueRect(L, bx, by, bw, bh);
     return inRect(x, y, bx, by, bw, bh, 6);
 }
+// The RADAR chip (only drawn when the camera is in the log): in the header on
+// the TRAIL card, in the skin's own header on the skinned cards.
+bool uiAlertHitRadar(int x, int y, int w, int h) {
+    (void)w; (void)h;
+    if (s_skinned) {
+        int bx, by, bw, bh;
+        return s_radarDrawn && AlertSkin::radarRect(bx, by, bw, bh) && inRect(x, y, bx, by, bw, bh, 4);
+    }
+    return s_radarDrawn && inRect(x, y, s_radarX, s_radarY, s_radarW, s_radarH, 5);
+}
 
 // The snooze chips, over the facts block.
 static const char* const SNZ[4] = { "10 MIN", "30 MIN", "1 HOUR", "4 HOURS" };
@@ -268,6 +284,9 @@ uint8_t uiAlertStops(int w, int h, int16_t* xs, int16_t* ys, uint8_t cap) {
     if (s_queue && n < cap) {
         int bx, by, bw, bh; queueRect(L, bx, by, bw, bh);
         xs[n] = (int16_t)(bx + bw / 2); ys[n] = (int16_t)(by + bh / 2); n++;
+    }
+    if (s_radarDrawn && n < cap) {
+        xs[n] = (int16_t)(s_radarX + s_radarW / 2); ys[n] = (int16_t)(s_radarY + s_radarH / 2); n++;
     }
     return n;
 }
@@ -349,6 +368,7 @@ static void refresh(const DetectionEngine& eng) {
 
 // ---- the header ------------------------------------------------------------
 static void drawHeader(TFT_eSPI& t, const Lay& L, Verdict v, uint16_t typeCol) {
+    s_radarDrawn = false;
     const int H = L.tabsH;
     const uint16_t vcol = verdictColour(v);
     const char* vw = verdictWord(v);
@@ -418,17 +438,40 @@ static void drawHeader(TFT_eSPI& t, const Lay& L, Verdict v, uint16_t typeCol) {
     // chip. Then it drops to the second row, where it matters more than MET:
     // MET follows it there if it still fits, and is left off if not.
     const bool ownDown = own[0] && s_queue && !L.narrow && cx + sysW(t, own, 1) + 8 > qx - 4;
+    int endRow2 = cx;                 // where the last chip on row2 ends
     if (ownDown) {
         const int cw = chip(t, cx, row2, own, ownCol, Theme::labelOn(ownCol), 1, ch);
-        if (met[0] && cx + cw + 4 + sysW(t, met, 1) + 8 <= L.w - 3)
+        endRow2 = cx + cw;
+        if (met[0] && cx + cw + 4 + sysW(t, met, 1) + 8 <= L.w - 3) {
+            const int mw = sysW(t, met, 1) + 8;
             chip(t, cx + cw + 4, row2, met, (uint16_t)0x2945, Theme::WHITE, 1, ch);
+            endRow2 = cx + cw + 4 + mw;
+        }
         met[0] = 0;
     }
-    if (own[0] && !ownDown) { const int cw = chip(t, cx, cy, own, ownCol, Theme::labelOn(ownCol), 1, ch); if (L.narrow) cx += cw + 4; }
+    if (own[0] && !ownDown) { const int cw = chip(t, cx, cy, own, ownCol, Theme::labelOn(ownCol), 1, ch); if (L.narrow) cx += cw + 4; endRow2 = cx; }
+    // RADAR: this Flock camera is in the camera log; one tap opens it on the
+    // map. It goes before MET on row2, because on a 320-px card MET would
+    // push it past the edge; the chip that acts keeps its place.
+    if (s_radarSaved && !L.compact && !s_preview) {
+        const int rw = sysW(t, "RADAR", 1) + 8;
+        const int lim = (s_queue && !L.narrow) ? qx - 4 : L.w - 3;
+        const int rx = (endRow2 == cx) ? cx : endRow2 + 4;
+        if (rx + rw <= lim) {
+            chip(t, rx, row2, "RADAR", Theme::CYAN, Theme::BLACK, 1, ch);
+            s_radarX = rx; s_radarY = row2; s_radarW = rw; s_radarH = ch;
+            s_radarDrawn = true;
+            endRow2 = rx + rw;
+            cx = endRow2 + 4;
+        }
+    }
     if (met[0]) {
         const uint16_t mc = (uint16_t)0x2945;
         const int mw = sysW(t, met, 1) + 8;
-        if (!L.narrow || cx + mw <= (s_queue ? qx - 4 : L.w)) chip(t, cx, row2, met, mc, Theme::WHITE, 1, ch);
+        if (!L.narrow || cx + mw <= (s_queue ? qx - 4 : L.w)) {
+            chip(t, cx, row2, met, mc, Theme::WHITE, 1, ch);
+            endRow2 = cx + mw;
+        }
     }
     if (s_queue) {
         char q[12]; snprintf(q, sizeof q, "SKIP +%u", (unsigned)s_queue);
@@ -843,8 +886,11 @@ void uiAlertTick(TFT_eSPI& t, uint32_t now, const DetectionEngine& eng,
     if (skinned) {
         AlertSkin::Card c;
         buildCard(c, v);
+        c.radar = s_radarSaved && !s_preview;
         AlertSkin::draw(t, skin, c, now, s_alertStart, s_queueAt, Settings::alertAnimate() ? 0 : 2, Settings::alertSunset(), Settings::paletteIndex());
         s_skinned = true;
+        // The skin's own RADAR chip, when its header had room for one.
+        s_radarDrawn = AlertSkin::radarRect(s_radarX, s_radarY, s_radarW, s_radarH);
         if (s_preview) drawBrowseStrip(t, w, h);
         if (infoPending) Theme::drawInfoPanel(t, w, h, now, infoTypeName, infoText);
         return;

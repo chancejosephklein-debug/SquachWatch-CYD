@@ -35,6 +35,10 @@ public:
     // logged. See main.cpp's sensing block.
     void release();
     bool resume();
+    // Writes `text` as the whole of /sd/<name> (replacing any older file of
+    // that name). For console exports like the RADAR camera list (radar.csv).
+    // False when no card is mounted or the write fails.
+    bool writeText(const char* name, const char* text);
 private:
     bool     _ready = false;
     bool     _released = false;  // unmounted by release(), not by a missing card

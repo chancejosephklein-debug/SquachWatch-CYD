@@ -35,6 +35,7 @@ void SdLog::wipe() {}
 void SdLog::openDaily() {}
 void SdLog::release() {}
 bool SdLog::resume() { return _ready; }
+bool SdLog::writeText(const char*, const char*) { return false; }
 
 // ---- DetectionEngine -------------------------------------------------
 #if SQUACH_MESH
