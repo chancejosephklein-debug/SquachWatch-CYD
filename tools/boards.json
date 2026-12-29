@@ -91,7 +91,7 @@
     { "env": "cyd35c-fast", "next": "cyd35c-fast-next", "frozen": "v1.56.0",       "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release",
       "files": ["include/cyd35c_user_setup.h", "*/gt911_touch.*", "*/cap_touch.*"] },
     { "env": "cyd35c-fast-next", "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "updater": true,
-      "files": ["include/cyd35c_user_setup.h", "*/gt911_touch.*", "*/cap_touch.*", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
+      "files": ["include/cyd35c_user_setup.h", "*/gt911_touch.*", "*/cap_touch.*", "partitions_f32dual.csv", "partitions_updater.csv", "src/updater_main.cpp", "src/updater_screen.cpp", "include/updater_screen.h", "include/updater_art.h", "*/ota_move.*"] },
     { "env": "cyd40", "next": "cyd40-next", "frozen": "v1.56.0",             "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true, "owner": "mjwgeek", "stage": "lab",
       "files": ["include/cyd40_user_setup.h", "*/board_audio.*", "HOSYOND_CYD40.md"] },
     { "env": "cyd40-next",       "chip": "esp32",   "tool": "espressif32", "flash": "4MB",  "status": "release", "merged": true, "owner": "mjwgeek", "stage": "lab", "updater": true,

@@ -628,6 +628,11 @@ static uint8_t buildDisplayList(DisplayItem* out) {
         // Not a secret, just impossible: a board without a second app slot or
         // a Bluetooth server has nothing to update into.
         if ((r == SettingsRow::UPDATE_FIRMWARE || r == SettingsRow::UPDATE_CHECK || r == SettingsRow::NEWS_FEED) && !OtaCore::available()) continue;
+#if defined(SQW_DUAL_F32)
+        // UPDATE FIRMWARE stays (it holds the SWITCH TO Flipper32 button); the
+        // automatic checks have nothing to install into on this layout.
+        if (r == SettingsRow::UPDATE_CHECK || r == SettingsRow::NEWS_FEED) continue;
+#endif
         // TEXT has one size off the large panels (it never grows): no
         // slider, rather than one with a single stop.
         if (r == SettingsRow::FONT_TEXT && !Theme::large()) continue;

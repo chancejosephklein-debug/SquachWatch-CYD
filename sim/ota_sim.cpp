@@ -38,10 +38,12 @@ const char* failWords(Fail f) {
         case Fail::SITE_SLOW:     return "squachwatch.com didn't answer in time. Try again in a minute.";
         case Fail::SITE_DOWN:     return "squachwatch.com is having trouble. Try again later.";
         case Fail::HTTPS_ONLY:    return "squachwatch.com wants a secure link this board can't make. Use the USB flasher.";
+        case Fail::UPDATES_OFF:   return "Updates are off in the Squatcher + Flipper32 build. Install from a PC.";
         default:                  return "Something went wrong. Nothing was changed.";
     }
 }
 bool        available()                        { return true; }
+bool        updatesAllowed()                   { return true; }
 void        boot()                             {}
 void        tick(uint32_t now)                 { if (s_restart && now >= s_restartAt) s_restart = false; }
 const char* takeBootNote(const char**, bool*)  { return nullptr; }

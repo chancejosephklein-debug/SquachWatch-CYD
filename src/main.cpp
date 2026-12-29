@@ -7636,9 +7636,9 @@ void setup() {
         Serial.println("[ota] boot check skipped: the frame buffer failed after the last one");
 #if defined(SQW_BENCH_BOOTCHECK)
     // Bench: the boot check runs whatever UPDATE CHECK says (the refresh test).
-    } else if (!Security::locked() && OtaCore::available() && OtaWifi::hasSaved()) {
+    } else if (!Security::locked() && OtaCore::available() && OtaCore::updatesAllowed() && OtaWifi::hasSaved()) {
 #else
-    } else if ((Settings::updateCheck() || Settings::newsFeed()) && !Security::locked() && OtaCore::available() && OtaWifi::hasSaved()) {
+    } else if ((Settings::updateCheck() || Settings::newsFeed()) && !Security::locked() && OtaCore::available() && OtaCore::updatesAllowed() && OtaWifi::hasSaved()) {
 #endif
         bootCheckRan = true;
         // The backlight down first, for the same reason it goes down at the

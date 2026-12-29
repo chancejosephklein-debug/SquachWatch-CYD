@@ -77,7 +77,16 @@ if os.environ.get("SQW_UPDATER", "").strip() != "1" and _old_classic():
 def _updater_layout():
     part = env.GetProjectConfig().get("env:" + env["PIOENV"], "board_build.partitions", "")
     return os.path.basename(str(part)) == "partitions_updater.csv"
-if os.environ.get("SQW_UPDATER", "").strip() != "1" and _updater_layout():
+# The Squatcher + Flipper32 dual-boot table (partitions_f32dual.csv) has no
+# updater partition either: nothing that size fits beside both programs on
+# 4 MB. SQW_SHARE_HEADS still goes on so the 80 KB close-up art stays out of
+# Squatcher's image; findShared() then reports no updater partition and the
+# Cold Open intro is skipped (plain boot), which is what lets Squatcher fit in
+# its half of the table.
+def _dual_f32():
+    part = env.GetProjectConfig().get("env:" + env["PIOENV"], "board_build.partitions", "")
+    return os.path.basename(str(part)) == "partitions_f32dual.csv"
+if os.environ.get("SQW_UPDATER", "").strip() != "1" and (_updater_layout() or _dual_f32()):
     env.Append(BUILD_FLAGS=["-DSQW_SHARE_HEADS=1"])
 
 # C++ exceptions off, for everything this build compiles: our code, the
@@ -100,7 +109,10 @@ if os.environ.get("SQW_UPDATER", "").strip() == "1":
     env.Append(BUILD_FLAGS=["-DSQW_UPDATER=1"])
     env.Replace(SRC_FILTER=["-<*>", "+<updater_main.cpp>", "+<updater_screen.cpp>", "+<ota_core.cpp>"])
     # Sized against its own 1 MB slot, not SquachWatch's (app_partition_name).
-    env.BoardConfig().update("build.app_partition_name", "updater")
+    # The dual-boot table has no updater partition; its artifact copy is sized
+    # against app0 instead.
+    if not _dual_f32():
+        env.BoardConfig().update("build.app_partition_name", "updater")
 # No lock around a function-local static's first use: ~4.7 KB of guard code
 # (measured 2026-12-02). The screens run on the loop task; the statics in the
 # radio callbacks are plain data, not constructed objects.

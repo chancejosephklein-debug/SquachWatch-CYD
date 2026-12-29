@@ -612,6 +612,15 @@ void pollSerial() {
             Serial.println("[security] locked -- unlock it on the screen first.");
             continue;
         }
+#if defined(SQW_DUAL_F32)
+        // FLIPPER: switch to the Flipper32 slot now -- the same thing the
+        // UPDATE FIRMWARE screen's SWITCH button does, for the bench.
+        if (strcasecmp(line, "FLIPPER") == 0) {
+            const OtaCore::Fail f = OtaCore::switchToOther();
+            Serial.printf("[dual] switch to Flipper32: %s\n", f == OtaCore::Fail::NONE ? "restarting" : "failed");
+            continue;
+        }
+#endif
 #if defined(TAB5) && defined(SENSE_CYD_APP)
         // WIFISAVE <name><TAB><password>: the Tab5 has no WIFI NETWORKS screen
         // yet, so tools/tab5_wifi.py sends this (asking for the password

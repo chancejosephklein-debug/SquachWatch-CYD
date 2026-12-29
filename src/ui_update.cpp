@@ -169,6 +169,12 @@ void drawMenu(TFT_eSPI& t) {
     const char* other = OtaCore::otherVersion();
     pair(t, y, "OTHER SLOT", other ? other : "nothing to switch to");
 
+#if defined(SQW_DUAL_F32)
+    // No updater in this layout and the second slot is Flipper32: updates
+    // come from a PC, and the only button here switches to Flipper32.
+    para(t, g.switchY - 2 * lineH(t) - 6, Theme::WHITE,
+         "Updates install from a PC. Flipper32 lives in the other slot.");
+#else
 #if !defined(STICKS3)   // the StickS3 has no way to type a WiFi password: Bluetooth only
     Theme::drawWin95Button(t, g.x, g.wifiY, g.w, btnH(), "UPDATE OVER WIFI", false);
 #endif
@@ -176,6 +182,7 @@ void drawMenu(TFT_eSPI& t) {
         Theme::drawWin95Button(t, g.x, g.btY,   g.w, btnH(), "UPDATE OVER BLUETOOTH (BETA)", false);
 #if SQUACH_MESH
     Theme::drawWin95Button(t, g.x, g.squadY, g.w, btnH(), "UPDATE SQUAD", false);
+#endif
 #endif
     if (other) {
         char b[40];
@@ -565,7 +572,11 @@ static void tickBody(TFT_eSPI& t, bool full) {
         label(t, 24, Theme::CYAN, "RESTARTING");
         para(t, 24 + lineH(t) + 8, Theme::WHITE,
              OtaCore::otherVersion() && !wifiOn && !btOn
+#if defined(SQW_DUAL_F32)
+                 ? "Switching to Flipper32. It starts in a few seconds."
+#else
                  ? "Switching to the other version. Leave it on for 30 seconds after it comes back."
+#endif
                  : "Detection and Bluetooth come back after the restart.");
         return;
     }
@@ -629,12 +640,14 @@ UpdateHit uiUpdateHitTest(TFT_eSPI& t, int x, int y, int* netIndex) {
                 if (in(x, y, p.noX,  p.btnY, p.btnW, btnH())) return UpdateHit::SWITCH_CANCEL;
                 return UpdateHit::NONE;
             }
+#if !defined(SQW_DUAL_F32)
 #if !defined(STICKS3)
             if (in(x, y, g.x, g.wifiY, g.w, btnH())) return UpdateHit::WIFI_START;
 #endif
             if (OtaBle::available() && in(x, y, g.x, g.btY, g.w, btnH())) return UpdateHit::BT_START;
 #if SQUACH_MESH
             if (in(x, y, g.x, g.squadY, g.w, btnH())) return UpdateHit::SQUAD_START;
+#endif
 #endif
             if (OtaCore::otherVersion() && in(x, y, g.x, g.switchY, g.w, btnH())) return UpdateHit::SWITCH;
             if (boardQr().n) {

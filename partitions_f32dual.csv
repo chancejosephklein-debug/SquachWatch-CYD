@@ -1,0 +1,26 @@
+# SquachWatch-CYD + Flipper32 dual boot on one 4 MB classic ESP32 (CYD 3.5").
+#
+# Two OTA app slots with different sizes, because the two programs are not the
+# same size: Squatcher is about 2.4 MB and Flipper32 about 1.13 MB. otadata
+# picks the slot at boot, and each side switches by pointing the bootloader at
+# the other one (OtaCore::switchToOther in Squatcher; boot_switch.c in
+# Flipper32) -- no reflash and no PC.
+#
+#   app0     ota_0   2.5 MB   SquachWatch (tools/boards.py size alarm: 97%)
+#   app1     ota_1   1.19 MB  Flipper32 (marked valid at boot, see its main.c)
+#   storage  spiffs  192 KB   Flipper32's web UI (web/); spiffsgen fits it
+#   nvs              84 KB    shared: each program keeps its own namespaces
+#
+# What does NOT fit on a 4 MB chip beside both programs: the 1 MB updater
+# partition, the 128 KB black box gap, the 64 KB coredump partition, and the
+# 80 KB close-up art. SQW_SHARE_HEADS is still on (extra_script.py) so the art
+# is left out of Squatcher's image; with no updater partition to borrow it
+# from, the Cold Open intro is skipped and Squatcher starts the plain way.
+# Firmware updates install from a PC in this build (no OTA slot to write).
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x15000,
+otadata,  data, ota,     0x1e000,  0x2000,
+app0,     app,  ota_0,   0x20000,  0x280000,
+app1,     app,  ota_1,   0x2a0000, 0x130000,
+storage,  data, spiffs,  0x3d0000, 0x30000,

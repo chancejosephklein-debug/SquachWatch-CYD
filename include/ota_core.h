@@ -54,6 +54,7 @@ enum class Fail : uint8_t {
     SITE_SLOW,      // connected, but no reply in time
     SITE_DOWN,      // the site answered with a server error
     HTTPS_ONLY,     // the site now redirects to https, which this board cannot follow
+    UPDATES_OFF,    // dual-boot build: no OTA slot to write, install from a PC
 };
 
 // What to tell a person, in words they can act on.
@@ -66,6 +67,10 @@ static const uint32_t CONFIRM_MS = 30000;
 
 // True on builds with a second app slot to install into.
 bool available();
+// True when firmware updates may run at all. False in the Squatcher +
+// Flipper32 dual-boot build (SQW_DUAL_F32, partitions_f32dual.csv): the other
+// OTA slot holds Flipper32, so there is nowhere to install a new Squatcher.
+bool updatesAllowed();
 
 // Once in setup(), after NVS is usable. Records which version lives in this
 // slot, and works out whether this boot is an update on probation or the
@@ -109,11 +114,13 @@ uint32_t    maxImageSize();
 void        refreshOther();
 // The version in the other slot, or nullptr when there is nothing there this
 // board can safely boot: empty, never finished, rolled back, or built for a
-// different board.
+// different board. In the dual-boot build this is "Flipper32" when slot app1
+// holds a Flipper32 image.
 const char* otherVersion();
 
 // Points the bootloader at the other slot and restarts shortly after. Same
 // probation as an update. Fail::DAMAGED if the bootloader would not take it.
+// In the dual-boot build it points the bootloader at Flipper32 (slot app1).
 Fail switchToOther();
 
 // The updater layout (partitions_updater.csv): this board has ONE SquachWatch

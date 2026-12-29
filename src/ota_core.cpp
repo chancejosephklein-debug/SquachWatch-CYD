@@ -191,6 +191,7 @@ const char* failWords(Fail f) {
         case Fail::SITE_SLOW:       return "squachwatch.com didn't answer in time. Try again in a minute.";
         case Fail::SITE_DOWN:       return "squachwatch.com is having trouble. Try again later.";
         case Fail::HTTPS_ONLY:      return "squachwatch.com wants a secure link this board can't make. Use the USB flasher.";
+        case Fail::UPDATES_OFF:     return "Updates are off in the Squatcher + Flipper32 build. Install from a PC.";
         case Fail::NOT_SIGNED:      return "The latest release can't be installed over the air yet. Use the USB flasher.";
         case Fail::TOO_OLD:         return "That firmware is older than the one running. Nothing was changed.";
         case Fail::LOW_MEMORY:      return "Not enough memory to download. Restart the board and try again.";
@@ -206,6 +207,14 @@ bool updaterLayout() {
 }
 
 bool available() { return updaterLayout() || esp_ota_get_next_update_partition(nullptr) != nullptr; }
+
+bool updatesAllowed() {
+#if defined(SQW_DUAL_F32)
+    return false;
+#else
+    return true;
+#endif
+}
 
 const char* runningSlot() {
     const esp_partition_t* p = esp_ota_get_running_partition();
@@ -309,6 +318,11 @@ void boot() {
 
     esp_ota_img_states_t st;
     s_probation = esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+#if defined(SQW_DUAL_F32) && !defined(SQW_UPDATER)
+    // Any probation here is the switch back from Flipper32, not an update:
+    // confirm it without the "UPDATE CONFIRMED" toast.
+    if (s_probation) s_quietConfirm = true;
+#endif
 
 #if !defined(SQW_UPDATER)
     // Back from the updater. A note it left (it could not install, and put
@@ -406,6 +420,18 @@ const char* takeBootNote(const char** sub, bool* good) {
 void refreshOther() {
     s_otherOk     = false;
     s_otherVer[0] = '\0';
+#if defined(SQW_DUAL_F32) && !defined(SQW_UPDATER)
+    // Dual boot: app1 is Flipper32's slot, not a second Squatcher. Offer the
+    // switch when that slot holds a Flipper32 image this board can start.
+    const esp_partition_t* f32 =
+        esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, "app1");
+    esp_app_desc_t d;
+    if (!f32 || esp_ota_get_partition_description(f32, &d) != ESP_OK) return;
+    if (strncmp(d.project_name, "flipper32", 9) != 0) return;
+    snprintf(s_otherVer, sizeof s_otherVer, "Flipper32");
+    s_otherOk = true;
+    return;
+#endif
     const esp_partition_t* other = esp_ota_get_next_update_partition(nullptr);
     // With one SquachWatch slot the "next" one wraps round to this one.
     if (!other || other == esp_ota_get_running_partition()) return;
@@ -441,6 +467,18 @@ void refreshOther() {
 const char* otherVersion() { return s_otherOk ? s_otherVer : nullptr; }
 
 Fail switchToOther() {
+#if defined(SQW_DUAL_F32) && !defined(SQW_UPDATER)
+    // Dual boot: point the bootloader at Flipper32's slot (app1) and restart.
+    // No "try" record: that slot is not a Squatcher image, and the bootloader
+    // rolls back to this slot by itself if Flipper32 never confirms.
+    refreshOther();
+    const esp_partition_t* f32 =
+        esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, "app1");
+    if (!s_otherOk || !f32 || esp_ota_set_boot_partition(f32) != ESP_OK) return Fail::DAMAGED;
+    Serial.printf("[dual] switching to %s (Flipper32)\n", f32->label);
+    restartSoon(1500);
+    return Fail::NONE;
+#endif
     refreshOther();
     const esp_partition_t* other = esp_ota_get_next_update_partition(nullptr);
     // set_boot_partition verifies the whole image before it agrees.
@@ -499,6 +537,10 @@ Fail handToUpdater(const char* ssid, const char* pass, const char* target) {
 
 Fail begin(uint32_t size, const uint8_t* sig, uint8_t sigLen) {
     abort();
+#if defined(SQW_DUAL_F32) && !defined(SQW_UPDATER)
+    // Nothing to install into: the other OTA slot holds Flipper32.
+    return Fail::UPDATES_OFF;
+#endif
     const esp_partition_t* target = esp_ota_get_next_update_partition(nullptr);
     if (!target || target == esp_ota_get_running_partition()) return Fail::WRITE_ERROR;
     if (size < 1024 || size > target->size) return Fail::TOO_BIG;
